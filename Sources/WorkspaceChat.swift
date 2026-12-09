@@ -50,6 +50,7 @@ private struct ChatGallerySelection: Identifiable {
     let images: [ChatImageReference]
     var isDraft = false
     var thumbnail: UIImage?
+    var sourceID: String? = nil
 }
 
 struct ChatFileChange: Codable, Equatable, Identifiable, Sendable {
@@ -553,6 +554,7 @@ private struct ChatThumbnailButton<Content: View>: View {
 
 private struct ChatInlineImage: View {
     let reference: ChatImageReference
+    let sourceID: String
     let thumbnailSide: CGFloat?
     let namespace: Namespace.ID
     let open: (UIImage) -> Void
@@ -564,7 +566,7 @@ private struct ChatInlineImage: View {
     var body: some View {
         Group {
             if let image {
-                ChatThumbnailButton(name: reference.name, id: reference.id, namespace: namespace, open: { open(image) }) {
+                ChatThumbnailButton(name: reference.name, id: sourceID, namespace: namespace, open: { open(image) }) {
                     if let thumbnailSide {
                         Image(uiImage: image)
                             .resizable().scaledToFill()
@@ -1325,7 +1327,7 @@ struct WorkspaceChat: View {
                 guard let decoded = UIImage(data: try await imageBytes(image.id)) else { throw AuthFailure.unexpected }
                 return decoded
             }
-            .navigationTransition(.zoom(sourceID: selection.id, in: galleryTransition))
+            .navigationTransition(.zoom(sourceID: selection.sourceID ?? selection.id, in: galleryTransition))
         }
         .sheet(item: $document) { file in
             ChatQuickLook(url: file.url)
@@ -1435,6 +1437,7 @@ struct WorkspaceChat: View {
     private func prepareCapture(_ name: String) async {
         let picture = ChatImageReference(id: name == "image-unavailable" ? "fixture-missing" : "fixture-image", name: "验收示例")
         if name != "image-unavailable", let image = UIImage(named: "FarlinkMark") { imageCache[device + ":" + session.id + ":" + picture.id] = image }
+        let secondImage = ChatImageReference(id: "fixture-photo-two", name: "Farlink 标识")
         let active = name == "active" || name == "active-draft" || name == "live"
         func row(_ id: String, kind: String, text: String? = nil, title: String? = nil,
                  phase: String? = nil, images: [ChatImageReference] = [], turnID: String = "fixture-turn") -> ChatTimelineRow {
@@ -1488,14 +1491,14 @@ struct WorkspaceChat: View {
         | 名字 | 字符组合 | 示例域名 | 备注 |
         | --- | --- | --- | --- |
         | SilkPath | k-h | `silkpath.invalid` | 示例一 |
-        | RoamLine | m-l | `roamline.invalid` | 示例二 |
+        | RoamLine | m-l | `roamline.invalid` | 这是一段用于核对表格换行的长说明，滑动查看其余列时，整段文字仍然可读。 |
         | LinkLane | k-b | `linklane.invalid` | 示例三 |
 
         **已完成演示列表**。可以横向滚动查看其他列。
         """
         let prompt = name == "long" ? String(repeating: "这是用于对照长消息折叠的文本。", count: 14) : "帮我比较这三个名称。"
         if name != "empty" {
-            timeline = [row("user", kind: "user", text: prompt, images: ["image", "image-unavailable"].contains(name) ? [picture] : []),
+            timeline = [row("user", kind: "user", text: prompt, images: name == "gallery" ? [picture, secondImage] : ["image", "image-unavailable"].contains(name) ? [picture] : []),
                         row("note", kind: "assistant", text: "我先核对候选项。", phase: "commentary"),
                         row("cmd", kind: "activity", title: "执行命令"),
                         row("view", kind: "activity", title: "查看图片", images: [picture]),
@@ -1618,8 +1621,8 @@ struct WorkspaceChat: View {
         case "draft-preview":
             openDraftGallery("fixture-draft-photo", thumbnail: UIImage(named: "FarlinkMark"))
         case "gallery":
-            setGallery(.init(id: "fixture-photo-two", images: [picture, .init(id: "fixture-photo-two", name: "Farlink 标识")],
-                             thumbnail: UIImage(named: "FarlinkWordmark")))
+            setGallery(.init(id: secondImage.id, images: [picture, secondImage],
+                             thumbnail: UIImage(named: "FarlinkWordmark"), sourceID: "user:" + secondImage.id))
         case "long", "active", "activity-expanded", "history-top", "history-loaded": position.scrollTo(edge: .top)
         case "approval", "question", "bubble-card": position.scrollTo(edge: .bottom)
         default: break
@@ -2014,7 +2017,9 @@ struct WorkspaceChat: View {
         Group {
             switch panel {
             case .attachments:
-                VStack(alignment: .leading, spacing: 2) {
+                let layout = viewportWidth > 550 ? AnyLayout(HStackLayout(spacing: 8)) :
+                    AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+                layout {
                     attachmentAction("相机", icon: "OpenAICamera") {
                         guard UIImagePickerController.isSourceTypeAvailable(.camera) else {
                             error = "此设备的相机暂不可用。"; showPanel(nil); return
@@ -2031,7 +2036,7 @@ struct WorkspaceChat: View {
                         }
                     }
                 }
-                .frame(width: 254)
+                .frame(width: viewportWidth > 550 ? min(570, viewportWidth - 48) : 254)
             case .effort:
                 VStack(spacing: 13) {
                     Button {
@@ -2101,11 +2106,12 @@ struct WorkspaceChat: View {
                 Image(icon).resizable().scaledToFit().frame(width: 25, height: 25)
                     .frame(width: 48, height: 48)
                     .background(.primary.opacity(0.055), in: Circle())
-                Text(title).font(.system(size: 22))
+                Text(title).font(.system(size: viewportWidth > 550 ? 15 : 22))
+                    .fixedSize()
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 8)
-            .frame(minHeight: 67)
+            .padding(.horizontal, viewportWidth > 550 ? 2 : 8)
+            .frame(minHeight: viewportWidth > 550 ? 44 : 67)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -2170,12 +2176,12 @@ struct WorkspaceChat: View {
         }
     }
 
-    private func userBubble(_ text: String, images: [ChatImageReference] = [], attachments: [ChatFileReference] = []) -> some View {
+    private func userBubble(_ text: String, images: [ChatImageReference] = [], attachments: [ChatFileReference] = [], batchID: String? = nil) -> some View {
         let visibleText = text.replacingOccurrences(of: "[ \\t\\r\\n]+$", with: "", options: .regularExpression)
         return VStack(alignment: .trailing, spacing: 8) {
             if !images.isEmpty {
                 ScrollView(.horizontal) {
-                    HStack(spacing: 6) { imageButtons(images, thumbnailSide: 102) }
+                    HStack(spacing: 6) { imageButtons(images, batchID: batchID ?? "message", thumbnailSide: 102) }
                 }
                 .defaultScrollAnchor(.trailing, for: .alignment)
                 .scrollIndicators(.hidden)
@@ -2385,7 +2391,7 @@ struct WorkspaceChat: View {
                            icon: activityIcon(row), initiallyExpanded: captureExpanded) { activityDetails(row) }
         } else if !row.images.isEmpty {
             chatActivityLabel(row.title ?? "查看图片", icon: "OpenAIImageSquare")
-            imageButtons(row.images)
+            imageButtons(row.images, batchID: row.id)
         } else if let detail = row.detail, !detail.isEmpty {
             ChatDisclosure(title: row.title ?? "执行记录", icon: activityIcon(row), initiallyExpanded: false) {
                 activityDetails(row)
@@ -2404,13 +2410,13 @@ struct WorkspaceChat: View {
     @ViewBuilder
     private func timelineEntry(_ row: ChatTimelineRow) -> some View {
         if row.kind == "user" {
-            userBubble(row.text ?? "", images: row.images, attachments: row.attachments ?? [])
+            userBubble(row.text ?? "", images: row.images, attachments: row.attachments ?? [], batchID: row.id)
         } else {
             let base = row.text ?? ""
             let live = liveText.first { $0.id == row.id && $0.turnId == row.turnId }?.text
             let text = row.turnStatus == "inProgress" && live?.hasPrefix(base) == true ? live ?? base : base
             if !text.isEmpty { replyText(text) }
-            imageButtons(row.images)
+            imageButtons(row.images, batchID: row.id)
         }
     }
 
@@ -2437,7 +2443,7 @@ struct WorkspaceChat: View {
                 Label(file, image: "OpenAIFile").font(.footnote)
             }
             if let detail = row.detail, !detail.isEmpty { Text(detail).font(.footnote) }
-            imageButtons(row.images)
+            imageButtons(row.images, batchID: row.id)
             if row.images.isEmpty && (row.command ?? "").isEmpty && output.isEmpty &&
                 (row.detail ?? "").isEmpty && (row.files ?? []).isEmpty {
                 Text(row.title == "查看图片" || row.title == "生成图片" ? "此记录没有可预览的本地图片。" : "没有更多详情。")
@@ -2449,10 +2455,11 @@ struct WorkspaceChat: View {
     }
 
     @ViewBuilder
-    private func imageButtons(_ images: [ChatImageReference], thumbnailSide: CGFloat? = nil) -> some View {
+    private func imageButtons(_ images: [ChatImageReference], batchID: String, thumbnailSide: CGFloat? = nil) -> some View {
         ForEach(images) { image in
-            ChatInlineImage(reference: image, thumbnailSide: thumbnailSide, namespace: galleryTransition, open: { thumbnail in
-                openGallery(at: image, including: images, thumbnail: thumbnail)
+            let sourceID = batchID + ":" + image.id
+            ChatInlineImage(reference: image, sourceID: sourceID, thumbnailSide: thumbnailSide, namespace: galleryTransition, open: { thumbnail in
+                openGallery(at: image, including: images, sourceID: sourceID, thumbnail: thumbnail)
             }) {
                 let key = device + ":" + session.id + ":" + image.id
                 if let cached = imageCache[key] { return cached }
@@ -2478,10 +2485,10 @@ struct WorkspaceChat: View {
         setGallery(.init(id: id, images: images, isDraft: true, thumbnail: thumbnail))
     }
 
-    private func openGallery(at image: ChatImageReference, including images: [ChatImageReference], thumbnail: UIImage) {
+    private func openGallery(at image: ChatImageReference, including images: [ChatImageReference], sourceID: String, thumbnail: UIImage) {
         var seen = Set<String>()
         let batch = images.filter { seen.insert($0.id).inserted }
-        setGallery(.init(id: image.id, images: batch, thumbnail: thumbnail))
+        setGallery(.init(id: image.id, images: batch, thumbnail: thumbnail, sourceID: sourceID))
     }
 
     private func setGallery(_ selection: ChatGallerySelection?) {
