@@ -29,7 +29,7 @@ jobs:
           PY
       - name: Compile SwiftUI and capture actual iPhone Simulator screens
         env:
-          FARLINK_CAPTURE_STATES: compact focused effort configuration attachments plugins active paused activity-expanded gallery live-home dark-home projects-home reading-stream reading-keyboard reading-dismissed delivery delivery-confirmed question question-answer git-view file-review multi-attachments draft-preview image-unavailable devices settings landscape
+          FARLINK_CAPTURE_STATES: compact focused effort configuration attachments plugins active paused activity-expanded gallery live-home dark-home projects-home reading-stream reading-keyboard reading-dismissed reading-reconnect delivery delivery-confirmed question question-answer git-view file-review multi-attachments draft-preview image-unavailable devices settings landscape
         run: bash scripts/capture-chat.sh
       - name: Record completed screenshot provenance
         if: success()

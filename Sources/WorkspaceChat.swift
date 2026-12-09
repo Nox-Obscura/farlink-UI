@@ -689,6 +689,16 @@ private struct ChatLayoutChangeKey: EnvironmentKey {
 private final class ChatScrollDriver {
     weak var scrollView: UIScrollView?
 
+    func restoreHorizontalInset() {
+        DispatchQueue.main.async { [weak self] in
+            guard let view = self?.scrollView else { return }
+            let offset = view.contentOffset
+            let left = -view.adjustedContentInset.left
+            guard abs(offset.x - left) > 0.5 else { return }
+            view.setContentOffset(CGPoint(x: left, y: offset.y), animated: false)
+        }
+    }
+
     func preserve(_ change: () -> Void) {
         let previous = scrollView?.contentOffset
         withTransaction(Transaction(animation: nil), change)
@@ -1554,6 +1564,18 @@ struct WorkspaceChat: View {
             timeline.append(row("new-reply", kind: "assistant", text: "最新输出", phase: "final_answer", turnID: "new-turn"))
             followNewContent()
             if name == "reading-dismissed" { closeComposer() }
+            if name == "reading-reconnect" {
+                guard let scroll = scrollDriver.scrollView else { preconditionFailure("Transcript scroll view missing") }
+                let before = scroll.contentOffset
+                error = "Farlink 服务暂时不可用，请稍后重试。"
+                canSend = false
+                scroll.setContentOffset(CGPoint(x: before.x + 16, y: before.y), animated: false)
+                try? await Task.sleep(for: .milliseconds(400))
+                precondition(abs(scroll.contentOffset.x + scroll.adjustedContentInset.left) < 1,
+                             "Transcript left inset changed during a connection failure")
+                precondition(abs(scroll.contentOffset.y - before.y) < 2,
+                             "Reading position changed during a connection failure")
+            }
             return
         }
         if name == "offline" { error = "电脑离线，已显示本机记录。" }
@@ -1769,7 +1791,9 @@ struct WorkspaceChat: View {
                     .frame(height: 34)
                     .accessibilityHidden(true)
             }
-            .frame(width: viewportWidth > 0 ? max(1, viewportWidth - 2 * horizontalInset) : nil, alignment: .leading)
+            .containerRelativeFrame(.horizontal, alignment: .leading) { width, _ in
+                max(1, width - 2 * horizontalInset)
+            }
             .padding(.horizontal, horizontalInset)
             .padding(.vertical, 14)
             .scrollTargetLayout()
@@ -1786,6 +1810,11 @@ struct WorkspaceChat: View {
         .onScrollGeometryChange(for: Bool.self) { geometry in
             Self.isAtBottom(geometry)
         } action: { _, value in atBottom = value }
+        .onScrollGeometryChange(for: Bool.self) { geometry in
+            abs(geometry.contentOffset.x + geometry.contentInsets.leading) > 0.5
+        } action: { _, shifted in
+            if shifted { scrollDriver.restoreHorizontalInset() }
+        }
         .onScrollPhaseChange { _, phase, context in
             switch phase {
             case .tracking, .interacting, .decelerating:
