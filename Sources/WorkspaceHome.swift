@@ -341,7 +341,9 @@ private struct WorkspaceDashboard: View {
                 }, by: { $0.project.id })
                 ForEach(grouped.keys.sorted(), id: \.self) { key in
                     if let entries = grouped[key], let project = entries.first?.project {
-                        dashboardGroup(project.name, expanded: expandedProjects.contains(key), isProject: true, toggle: {
+                        dashboardGroup(project.name, expanded: expandedProjects.contains(key), isProject: true,
+                                       projectRunning: device.online && entries.contains { $0.session.activity == "running" },
+                                       toggle: {
                             if !expandedProjects.insert(key).inserted { expandedProjects.remove(key) }
                         }) {
                             ForEach(entries, id: \.session.id) { row($0.session, device: device.id) }
@@ -360,19 +362,25 @@ private struct WorkspaceDashboard: View {
     }
 
     private func dashboardGroup<Content: View>(_ title: String, expanded: Bool, isProject: Bool = false,
+                                                projectRunning: Bool = false,
                                                 toggle: @escaping () -> Void, @ViewBuilder content: () -> Content) -> some View {
+        let folderWidth: CGFloat = 18
+        let labelSpacing: CGFloat = 10
         VStack(alignment: .leading, spacing: 8) {
             Button {
                 toggle()
             } label: {
-                HStack {
+                HStack(spacing: labelSpacing) {
+                    if isProject {
+                        Image(expanded ? "OpenAIFolderOpen" : "OpenAIFolder")
+                            .resizable().scaledToFit().frame(width: folderWidth, height: folderWidth)
+                            .foregroundStyle(.primary).accessibilityHidden(true)
+                    }
                     Text(title).foregroundStyle(isProject ? .primary : .secondary)
                     Spacer(minLength: 8)
                     dashboardTrailing {
                         if isProject {
-                            Image(expanded ? "OpenAIFolderOpen" : "OpenAIFolder")
-                                .resizable().scaledToFit().frame(width: 18, height: 18)
-                                .foregroundStyle(.primary)
+                            if projectRunning { WorkspaceRunningIndicator() }
                         } else {
                             Image("OpenAIChevronRight").resizable().scaledToFit().frame(width: 13, height: 13)
                                 .rotationEffect(.degrees(expanded ? 90 : 0))
@@ -384,7 +392,10 @@ private struct WorkspaceDashboard: View {
             }
             .buttonStyle(.plain)
             .accessibilityValue(expanded ? "已展开" : "已折叠")
-            if expanded { VStack(alignment: .leading, spacing: 4, content: content) }
+            if expanded {
+                VStack(alignment: .leading, spacing: 4, content: content)
+                    .padding(.leading, isProject ? folderWidth + labelSpacing : 0)
+            }
         }
     }
 
