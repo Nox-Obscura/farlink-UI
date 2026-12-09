@@ -1,0 +1,78 @@
+import SwiftUI
+
+struct FarlinkAccount: Sendable {
+    let id = "demo-account"
+    let name = "演示用户"
+    let email = "demo@example.invalid"
+}
+
+struct PreviewSession: Sendable { let account = FarlinkAccount() }
+
+enum AuthRoute: Hashable {
+    case login, register, forgot, verify(email: String, challenge: String), reset(email: String, challenge: String)
+    case totp(challenge: String), recovery(challenge: String)
+}
+
+enum AuthFailure: LocalizedError {
+    case unexpected
+    case rejected(code: String)
+
+    var errorDescription: String? {
+        switch self {
+        case .unexpected: "预览资源不可用。"
+        case .rejected(let code): code == "CHAT_IMAGE_UNAVAILABLE" ? "图片暂时不可用。" : "此操作仅适用于正式客户端。"
+        }
+    }
+}
+
+@MainActor @Observable final class AuthFlow {
+    var session: PreviewSession? = PreviewSession()
+    var path: [AuthRoute] = []
+    var error: String?
+    var busy = false
+
+    func go(_ route: AuthRoute) { path.append(route) }
+    func signOut() async { session = nil }
+    func send(_ action: String, _ fields: [String: String], email: String) async -> Bool {
+        // Inputs stay on this simulator. Preview has no authentication service.
+        session = PreviewSession()
+        return true
+    }
+}
+
+struct DesktopAuthorization {
+    let name = "DEMO-STUDIO"
+    let platform = "Windows 11"
+    let comparisonCode = "123456"
+}
+
+struct DesktopScanner: View {
+    let scan: (String) -> Void
+    let onError: () -> Void
+
+    init(_ scan: @escaping (String) -> Void, onError: @escaping () -> Void) {
+        self.scan = scan
+        self.onError = onError
+    }
+
+    var body: some View {
+        Button("使用演示二维码") { scan("demo-pairing") }
+    }
+}
+
+actor ChatDiskCache {
+    struct Scope: Hashable, Sendable { let account: String; let device: String; let chat: String }
+    static let shared = ChatDiskCache()
+    private var values: [Scope: [String: Data]] = [:]
+
+    func read(_ key: String, in scope: Scope) -> (data: Data, saved: Date)? {
+        values[scope]?[key].map { ($0, Date()) }
+    }
+    func write(_ data: Data, key: String, in scope: Scope) { values[scope, default: [:]][key] = data }
+    func remove(_ key: String, in scope: Scope) { values[scope]?.removeValue(forKey: key) }
+    func historyBytes(account: String) -> Int { values.filter { $0.key.account == account }.values.flatMap(\.values).reduce(0) { $0 + $1.count } }
+    func clearHistory(account: String) -> Bool { values = values.filter { $0.key.account != account }; return true }
+    func searchHistory(_ query: String, account: String, device: String, chats: [String]) -> Set<String> {
+        query.contains("验收") ? Set(chats.prefix(1)) : []
+    }
+}

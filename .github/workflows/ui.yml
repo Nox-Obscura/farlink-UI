@@ -1,0 +1,41 @@
+name: Farlink UI verification
+on:
+  workflow_dispatch:
+concurrency:
+  group: farlink-ui-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  simulator:
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify source manifest
+        run: |
+          python3 - <<'PY'
+          import hashlib,json
+          from pathlib import Path
+          manifest=json.loads(Path('snapshot.json').read_text())
+          for path,digest in manifest['files'].items():
+              assert hashlib.sha256(Path(path).read_bytes()).hexdigest()==digest,path
+          PY
+      - name: Compile SwiftUI and capture actual iPhone Simulator screens
+        env:
+          FARLINK_CAPTURE_STATES: compact focused effort configuration attachments plugins active activity-expanded gallery live-home projects-home reading-stream reading-keyboard reading-dismissed delivery git-view multi-attachments draft-preview image-unavailable devices settings
+        run: bash scripts/capture-chat.sh
+      - name: Record completed screenshot provenance
+        if: success()
+        run: |
+          cp snapshot.json build/chat-captures/snapshot.json
+          printf '%s\n' "$GITHUB_SHA" > build/chat-captures/public-commit.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Farlink-UI-Captures
+          path: build/chat-captures/
+          if-no-files-found: warn
+          retention-days: 7

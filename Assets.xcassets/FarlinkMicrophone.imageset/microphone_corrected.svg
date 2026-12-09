@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="98" height="98" viewBox="0 0 98 98" fill="none">
+  <title>麦克风</title>
+  <path id="microphone-capsule" d="M49 13.5 C56.75 13.5 63 20 63 27.75 V41.75 C63 49.6 56.75 56 49 56 C41.25 56 35 49.6 35 41.75 V27.75 C35 20 41.25 13.5 49 13.5 Z" stroke="#111111" stroke-width="6.4" stroke-linejoin="round"/>
+  <path id="microphone-cradle" d="M22.8 52.1 C27.3 63.4 37.3 70.0 49 70.0 C60.7 70.0 70.7 63.4 75.2 52.1" stroke="#111111" stroke-width="6.4" stroke-linecap="round"/>
+  <path id="microphone-stem" d="M49 70 V82" stroke="#111111" stroke-width="6.4" stroke-linecap="round"/>
+</svg>

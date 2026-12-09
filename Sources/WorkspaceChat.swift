@@ -1,0 +1,2603 @@
+import SwiftUI
+import UIKit
+import ImageIO
+import PhotosUI
+import UniformTypeIdentifiers
+import AVFoundation
+import CryptoKit
+import QuickLook
+
+private struct ChatRun: Codable, Sendable {
+    let requestId: String
+    let turnId: String?
+    let status: String
+    let preview: String
+}
+
+private struct ChatLiveText: Decodable, Equatable, Identifiable, Sendable {
+    let id: String
+    let turnId: String
+    let text: String
+}
+
+private struct ChatQueuedEntry: Decodable, Identifiable, Sendable {
+    let id: String
+    let state: String
+    let text: String
+    let attachmentCount: Int
+}
+
+struct ChatFileReference: Codable, Equatable, Identifiable, Sendable {
+    let id: String
+    let href: String
+    let name: String
+}
+
+private struct ChatAttachmentDraft: Codable, Identifiable, Sendable {
+    let id: String
+    let name: String
+    let thumbnail: Data?
+    var key: String { "draft-attachment:" + id }
+}
+
+private struct ChatImageReference: Codable, Equatable, Identifiable, Sendable {
+    let id: String
+    let name: String
+}
+
+private struct ChatGallerySelection: Identifiable {
+    let id: String
+    let images: [ChatImageReference]
+    var isDraft = false
+    var origin: CGRect = .zero
+    var thumbnail: UIImage?
+    var cropped = false
+}
+
+struct ChatFileChange: Codable, Equatable, Identifiable, Sendable {
+    let path: String
+    let kind: String
+    let movePath: String?
+    var diff: String
+    var truncated: Bool
+    var added: Int
+    var removed: Int
+    var id: String { path }
+}
+
+private struct ChatFileReview: Identifiable {
+    let id: String
+    let changes: [ChatFileChange]
+}
+
+private struct ChatTurnAction: Codable, Identifiable {
+    enum Kind: String, Codable {
+        case undo, fork
+
+        var title: String { self == .undo ? "撤销文件变更" : "分支到新聊天" }
+    }
+    let id: String
+    let turnID: String
+    let kind: Kind
+}
+
+private struct ChatActionResponse: Decodable, Sendable {
+    let state: String?
+    let revision: String?
+    let session: WorkspaceSession?
+    let errorCode: String?
+}
+
+private struct ChatTimelineRow: Codable, Equatable, Identifiable, Sendable {
+    let id: String
+    let kind: String
+    let text: String?
+    let title: String?
+    let status: String?
+    let command: String?
+    let output: String?
+    let files: [String]?
+    let detail: String?
+    let images: [ChatImageReference]
+    let turnId: String?
+    let turnStatus: String?
+    let turnDurationMs: Int?
+    let phase: String?
+    let turnStartedAt: Int?
+    let activityType: String?
+    let durationMs: Int?
+    let exitCode: Int?
+    let readNames: [String]?
+    var changes: [ChatFileChange]? = nil
+    var attachments: [ChatFileReference]? = nil
+}
+
+private struct ChatTurn: Identifiable {
+    let id: String
+    var rows: [ChatTimelineRow] = []
+
+    static func group(_ rows: [ChatTimelineRow]) -> [Self] {
+        var result: [Self] = []
+        for row in rows {
+            let knownID = row.turnId.flatMap { $0.isEmpty ? nil : $0 }
+            if result.isEmpty || (knownID.map { $0 != result.last?.id } ?? (row.kind == "user")) {
+                result.append(Self(id: knownID ?? row.id))
+            }
+            result[result.count - 1].rows.append(row)
+        }
+        return result
+    }
+
+    static func batches(_ rows: [ChatTimelineRow]) -> [Self] {
+        var result: [Self] = []
+        for row in rows {
+            if row.kind != "activity" || result.last?.rows.first?.kind != "activity" {
+                result.append(Self(id: row.id))
+            }
+            result[result.count - 1].rows.append(row)
+        }
+        return result
+    }
+}
+
+private struct ChatSnapshot: Codable, Sendable {
+    struct State: Codable, Sendable {
+        let canSend: Bool
+        let run: ChatRun?
+        let externalRunning: Bool?
+        let externalTurnId: String?
+        let requests: [ChatRequest]?
+
+        var cacheable: Self { .init(canSend: canSend, run: run, externalRunning: externalRunning, externalTurnId: externalTurnId, requests: nil) }
+    }
+    struct Message: Codable, Sendable, Equatable {
+        struct Content: Codable, Sendable, Equatable { let text: String? }
+        let role: String?
+        let content: [Content]?
+        var text: String { content?.compactMap(\.text).joined(separator: "\n") ?? "" }
+        var isUser: Bool { role == "user" }
+    }
+    let messages: [Message]?
+    let chat: State?
+    let timeline: [ChatTimelineRow]?
+    let files: [ChatFileReference]?
+    var historyCursor: String? = nil
+    var historyKnown: Bool? = nil
+    var extendedHistory: Bool? = nil
+    var imagePageCursors: [String: String]? = nil
+}
+
+private struct ChatPreviewFile: Identifiable {
+    let url: URL
+    var id: URL { url }
+}
+
+private struct ChatQuickLook: UIViewControllerRepresentable {
+    let url: URL
+
+    func makeCoordinator() -> Coordinator { Coordinator(url: url) }
+
+    func makeUIViewController(context: Context) -> QLPreviewController {
+        let controller = QLPreviewController()
+        controller.dataSource = context.coordinator
+        return controller
+    }
+
+    func updateUIViewController(_ controller: QLPreviewController, context: Context) {}
+
+    final class Coordinator: NSObject, QLPreviewControllerDataSource {
+        let url: URL
+        init(url: URL) { self.url = url }
+        func numberOfPreviewItems(in controller: QLPreviewController) -> Int { 1 }
+        func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> any QLPreviewItem { url as NSURL }
+    }
+}
+
+private func chatElapsed(_ milliseconds: Int) -> String {
+    let elapsed = max(0, milliseconds / 1000)
+    let parts = [(elapsed / 3600, "小时"), (elapsed % 3600 / 60, "分钟"), (elapsed % 60, "秒")]
+    let values = parts.filter { $0.0 > 0 }.map { "\($0.0)\($0.1)" }
+    return values.isEmpty ? "0秒" : values.joined(separator: " ")
+}
+
+private struct ChatTurnActionSheet: View {
+    let action: ChatTurnAction
+    let recovery: Bool
+    let prepare: () async throws -> ChatActionResponse
+    let perform: (String?, Bool) async throws -> ChatActionResponse
+    @Environment(\.dismiss) private var dismiss
+    @State private var inspecting = false
+    @State private var executing = false
+    @State private var uncertain = false
+    @State private var finished = false
+    @State private var revision: String?
+    @State private var message: String?
+
+    private var checking: Bool { recovery || uncertain }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Text(action.kind.title).font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
+            Text(action.kind == .undo
+                 ? "撤销会反向应用本轮记录的文件改动。若文件与确认时不同，操作会停止。"
+                 : "创建一条保留到此回复为止的新聊天。")
+                .foregroundStyle(.secondary)
+            if let message { Text(message).foregroundStyle(.secondary) }
+            if inspecting || executing { ProgressView() }
+            Spacer(minLength: 0)
+            Button {
+                Task { await submit() }
+            } label: {
+                Text(checking ? "核对结果" : action.kind == .undo ? "确认撤销" : "创建分支")
+                    .frame(maxWidth: .infinity, minHeight: 42)
+            }
+            .buttonStyle(.glassProminent)
+            .tint(action.kind == .undo && !checking ? .red : FarlinkTheme.action)
+            .disabled(inspecting || executing || finished || (!checking && action.kind == .undo && revision == nil))
+            Button("关闭") { dismiss() }.frame(maxWidth: .infinity, minHeight: 36)
+                .disabled(executing)
+        }
+        .padding(24)
+        .presentationDetents([.height(340), .medium])
+        .presentationDragIndicator(.visible)
+        .interactiveDismissDisabled(executing)
+        .task {
+            guard action.kind == .undo, !recovery else { return }
+            inspecting = true
+            defer { inspecting = false }
+            do {
+                let result = try await prepare()
+                revision = result.revision
+                if result.state == "completed" { finished = true; message = "这一轮文件变更已撤销。" }
+                else if result.state == "uncertain" { finished = true; message = "另一条请求尚未确认结果。" }
+            } catch { message = error.localizedDescription }
+        }
+    }
+
+    private func submit() async {
+        guard !executing else { return }
+        executing = true
+        defer { executing = false }
+        message = nil
+        do {
+            let result = try await perform(revision, checking)
+            switch result.state {
+            case "completed": finished = true
+            case "not_sent":
+                finished = true
+                message = AuthFailure.rejected(code: result.errorCode ?? "ACTION_UNAVAILABLE").localizedDescription
+            default:
+                uncertain = true
+                message = "结果尚未确认。请核对结果。"
+            }
+        } catch AuthFailure.rejected(let code) {
+            if ["STALE_TURN", "FILES_CHANGED", "ACTION_UNAVAILABLE", "UNDO_UNSUPPORTED", "CHAT_BUSY",
+                "OPERATION_NOT_AVAILABLE", "INVALID_INPUT"].contains(code) {
+                finished = true
+            } else { uncertain = true }
+            message = AuthFailure.rejected(code: code).localizedDescription
+        } catch {
+            uncertain = true
+            message = "暂时无法确认结果。连接恢复后可核对。"
+        }
+    }
+}
+
+private struct ChatChangeCounts: View {
+    let added: Int
+    let removed: Int
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text("+\(added)").foregroundStyle(.green)
+            Text("−\(removed)").foregroundStyle(.red)
+        }
+        .font(.subheadline.monospacedDigit())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("增加 \(added) 行，删除 \(removed) 行")
+    }
+}
+
+private struct ChatChangesSheet: View {
+    let changes: [ChatFileChange]
+    var allowApproval = false
+    var approve: (() -> Void)? = nil
+    @Environment(\.dismiss) private var dismiss
+    @State private var confirming = false
+
+    var body: some View {
+        NavigationStack {
+            List(changes) { change in
+                NavigationLink {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 10) {
+                            if let moved = change.movePath { Text("移至 " + moved).foregroundStyle(.secondary) }
+                            if change.truncated { Label("仅显示部分差异", systemImage: "info.circle").foregroundStyle(.secondary) }
+                            if change.diff.isEmpty {
+                                Text("这次变更没有可显示的差异正文。").foregroundStyle(.secondary)
+                            } else {
+                                ScrollView(.horizontal) {
+                                    let lines = change.diff.split(separator: "\n", omittingEmptySubsequences: false)
+                                    LazyVStack(alignment: .leading, spacing: 2) {
+                                        ForEach(lines.indices, id: \.self) { index in
+                                            let line = lines[index]
+                                            Text(line.isEmpty ? " " : String(line))
+                                                .foregroundStyle(line.hasPrefix("+") ? Color.green : line.hasPrefix("-") ? Color.red : Color.primary)
+                                                .fixedSize(horizontal: true, vertical: false)
+                                        }
+                                    }
+                                    .font(.system(.footnote, design: .monospaced))
+                                    .textSelection(.enabled)
+                                }
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(16)
+                    }
+                    .navigationTitle(change.path)
+                    .navigationBarTitleDisplayMode(.inline)
+                } label: {
+                    HStack {
+                        Text(change.path).lineLimit(2)
+                        Spacer()
+                        ChatChangeCounts(added: change.added, removed: change.removed)
+                    }
+                }
+            }
+            .navigationTitle("文件变更")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("完成") { dismiss() } }
+                if allowApproval { ToolbarItem(placement: .confirmationAction) { Button("允许本次") { confirming = true } } }
+            }
+            .confirmationDialog("确认应用本次文件变更？", isPresented: $confirming, titleVisibility: .visible) {
+                Button("允许本次") {
+                    guard allowApproval else { return }
+                    approve?()
+                    dismiss()
+                }
+            }
+        }
+    }
+}
+
+private func chatActivityIcon(_ name: String) -> some View {
+    Image(name).resizable().scaledToFit().frame(width: 14, height: 14)
+        .frame(width: 16, height: 16)
+        .accessibilityHidden(true)
+}
+
+private func chatActivityLabel(_ title: String, icon: String) -> some View {
+    HStack(spacing: 8) {
+        chatActivityIcon(icon)
+        Text(title).lineLimit(1)
+    }
+    .frame(minHeight: 31, alignment: .leading)
+    .font(.system(size: 19))
+    .foregroundStyle(.secondary)
+}
+
+private struct ChatDisclosure<Content: View>: View {
+    let title: String
+    let icon: String?
+    let initiallyExpanded: Bool
+    var liveStart: Int? = nil
+    @ViewBuilder let content: () -> Content
+    @Environment(\.chatLayoutChange) private var layoutChange
+    @State private var overrideExpanded: Bool?
+
+    private var expanded: Bool { overrideExpanded ?? initiallyExpanded }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                let target = !expanded
+                layoutChange { overrideExpanded = target }
+            } label: {
+                HStack(spacing: 8) {
+                    if let icon { chatActivityIcon(icon) }
+                    if let liveStart {
+                        TimelineView(.periodic(from: .now, by: 1)) { context in
+                            Text(title + " " + chatElapsed(Int(context.date.timeIntervalSince1970 * 1000) - liveStart))
+                                .monospacedDigit().lineLimit(1)
+                        }
+                        .fixedSize(horizontal: true, vertical: false)
+                    } else { Text(title).lineLimit(1) }
+                    Image("OpenAIChevronRight").resizable().scaledToFit().frame(width: 13, height: 13)
+                        .rotationEffect(.degrees(expanded ? 90 : 0))
+                    Spacer(minLength: 0)
+                }
+                .frame(minHeight: icon == nil ? 44 : 31)
+                .contentShape(Rectangle())
+                .overlay(alignment: .bottom) { if icon == nil { Divider() } }
+            }
+            .buttonStyle(.plain)
+            .font(.system(size: 19))
+            .foregroundStyle(.secondary)
+            .accessibilityValue(expanded ? "已展开" : "已折叠")
+            if expanded {
+                content()
+                    .padding(.bottom, 6)
+            }
+        }
+        .clipped()
+        .onChange(of: initiallyExpanded) { _, _ in overrideExpanded = nil }
+    }
+}
+
+@MainActor
+private final class ChatThumbnailCache {
+    private let images = NSCache<NSString, UIImage>()
+
+    init() { images.totalCostLimit = 24 * 1_024 * 1_024 }
+
+    subscript(key: String) -> UIImage? {
+        get { images.object(forKey: key as NSString) }
+        set {
+            if let newValue, let pixels = newValue.cgImage {
+                images.setObject(newValue, forKey: key as NSString, cost: pixels.bytesPerRow * pixels.height)
+            }
+        }
+    }
+
+    static func thumbnail(_ bytes: Data, maxPixelSize: Int = 1080) -> UIImage? {
+        guard let source = CGImageSourceCreateWithData(bytes as CFData, nil),
+              let pixels = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+              ] as CFDictionary) else { return nil }
+        return UIImage(cgImage: pixels)
+    }
+}
+
+private struct ChatThumbnailButton<Content: View>: View {
+    let name: String
+    let open: (CGRect) -> Void
+    let content: () -> Content
+    @State private var frame: CGRect = .zero
+
+    init(name: String, open: @escaping (CGRect) -> Void, @ViewBuilder content: @escaping () -> Content) {
+        self.name = name
+        self.open = open
+        self.content = content
+    }
+
+    var body: some View {
+        Button { open(frame) } label: {
+            content()
+                .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { frame = $0 }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(name)
+    }
+}
+
+private struct ChatInlineImage: View {
+    let reference: ChatImageReference
+    let thumbnailSide: CGFloat?
+    let open: (CGRect, UIImage) -> Void
+    let load: @MainActor () async throws -> UIImage
+    @State private var image: UIImage?
+    @State private var failure = false
+    @State private var attempt = 0
+
+    var body: some View {
+        Group {
+            if let image {
+                ChatThumbnailButton(name: reference.name, open: { open($0, image) }) {
+                    if let thumbnailSide {
+                        Image(uiImage: image)
+                            .resizable().scaledToFill()
+                            .frame(width: thumbnailSide, height: thumbnailSide)
+                            .clipShape(RoundedRectangle(cornerRadius: 9))
+                    } else {
+                        Image(uiImage: image)
+                            .resizable().scaledToFit()
+                            .frame(maxWidth: 320, maxHeight: 350)
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                    }
+                }
+                .accessibilityHint("打开大图")
+            } else if failure {
+                Button {
+                    failure = false
+                    attempt += 1
+                } label: {
+                    placeholder {
+                        Image("OpenAIArrowRotateCw").resizable().scaledToFit().frame(width: 22, height: 22)
+                    }
+                }
+                .accessibilityLabel("重新加载图片")
+            } else {
+                placeholder { ProgressView() }.accessibilityLabel("正在加载图片")
+            }
+        }
+        .buttonStyle(.plain)
+        .task(id: attempt) {
+            guard image == nil else { return }
+            do { image = try await load() }
+            catch where !Task.isCancelled { failure = true }
+            catch {}
+        }
+    }
+
+    private func placeholder<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        content()
+            .foregroundStyle(.secondary)
+            .frame(width: thumbnailSide ?? 120, height: thumbnailSide ?? 120)
+            .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: thumbnailSide == nil ? 12 : 9))
+            .contentShape(RoundedRectangle(cornerRadius: 12))
+    }
+}
+
+private struct ChatUserText: View {
+    let text: String
+    @State private var expanded = false
+    @State private var fullHeight: CGFloat = 0
+    @State private var limitedHeight: CGFloat = 0
+    @Environment(\.chatLayoutChange) private var layoutChange
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(text)
+                .font(.system(size: 20))
+                .lineSpacing(6)
+                .lineLimit(expanded ? nil : 7)
+                .textSelection(.enabled)
+                .background(alignment: .topLeading) {
+                    Text(text).font(.system(size: 20)).lineSpacing(6).fixedSize(horizontal: false, vertical: true).hidden()
+                        .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { fullHeight = $0 }
+                        .accessibilityHidden(true)
+                }
+                .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height in
+                    if !expanded { limitedHeight = height }
+                }
+            if expanded || fullHeight > limitedHeight + 1 {
+                Button(expanded ? "收起" : "显示更多") {
+                    layoutChange { expanded.toggle() }
+                }
+                .font(.footnote.weight(.medium))
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+            }
+        }
+        .contextMenu {
+            Button { UIPasteboard.general.string = text } label: { Label("复制", image: "OpenAICopy") }
+        }
+    }
+}
+
+private struct ChatLayoutChangeKey: EnvironmentKey {
+    static let defaultValue: @MainActor (() -> Void) -> Void = { $0() }
+}
+
+@MainActor
+private final class ChatScrollDriver {
+    weak var scrollView: UIScrollView?
+
+    func preserve(_ change: () -> Void) {
+        let previous = scrollView?.contentOffset
+        withTransaction(Transaction(animation: nil), change)
+        guard let previous else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let view = self?.scrollView, !view.isDragging, !view.isDecelerating else { return }
+            view.layoutIfNeeded()
+            let insets = view.adjustedContentInset
+            let limit = max(-insets.top, view.contentSize.height - view.bounds.height + insets.bottom)
+            view.setContentOffset(CGPoint(x: -insets.left, y: min(previous.y, limit)), animated: false)
+        }
+    }
+
+    func bottom(animated: Bool, interrupting: Bool) -> Bool {
+        guard let scrollView else { return false }
+        if interrupting {
+            let present = scrollView.contentOffset
+            scrollView.setContentOffset(present, animated: false)
+            if scrollView.isDragging {
+                scrollView.panGestureRecognizer.isEnabled = false
+                scrollView.panGestureRecognizer.isEnabled = true
+            }
+        } else if scrollView.isDragging || scrollView.isDecelerating { return false }
+        scrollView.layoutIfNeeded()
+        let insets = scrollView.adjustedContentInset
+        let bottom = max(-insets.top, scrollView.contentSize.height - scrollView.bounds.height + insets.bottom)
+        scrollView.setContentOffset(CGPoint(x: -insets.left, y: bottom), animated: animated)
+        return true
+    }
+}
+
+private struct ChatScrollProbe: UIViewRepresentable {
+    let driver: ChatScrollDriver
+
+    func makeUIView(context: Context) -> Probe {
+        let view = Probe()
+        view.driver = driver
+        return view
+    }
+
+    func updateUIView(_ view: Probe, context: Context) {
+        view.driver = driver
+    }
+
+    final class Probe: UIView {
+        weak var driver: ChatScrollDriver?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            guard window != nil else { return }
+            var current = superview
+            while let view = current {
+                if let scroll = view as? UIScrollView {
+                    driver?.scrollView = scroll
+                    return
+                }
+                current = view.superview
+            }
+        }
+    }
+}
+
+private struct ChatWorkspaceBrowser: View {
+    struct Page: Decodable, Sendable {
+        struct Entry: Decodable, Sendable, Identifiable {
+            let name: String
+            let path: String
+            let kind: String
+            var id: String { path }
+        }
+        let path: String
+        let name: String
+        var entries: [Entry]
+        let next: String?
+    }
+
+    struct Preview: Decodable, Sendable { let text: String }
+
+    let list: @MainActor (String, String?) async throws -> Page
+    let read: @MainActor (String) async throws -> Preview
+    let git: @MainActor () async throws -> ChatWorkspaceGit.Snapshot
+    @Environment(\.dismiss) private var dismiss
+    @State private var page: Page?
+    @State private var loading = false
+    @State private var error: String?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let page {
+                    if !page.path.isEmpty {
+                        Button {
+                            let parent = page.path.split(separator: "/").dropLast().joined(separator: "/")
+                            Task { await refresh(parent) }
+                        } label: { Label("上一级", image: "OpenAIFolder") }
+                    }
+                    Section(page.path.isEmpty ? page.name : page.path) {
+                        if page.entries.isEmpty && !loading { Text("文件夹为空").foregroundStyle(.secondary) }
+                        ForEach(page.entries) { entry in
+                            if entry.kind == "directory" {
+                                Button { Task { await refresh(entry.path) } } label: {
+                                    Label(entry.name, image: "OpenAIFolder")
+                                }
+                            } else {
+                                NavigationLink {
+                                    WorkspaceTextPreview(name: entry.name) { try await read(entry.path) }
+                                } label: { Label(entry.name, image: "OpenAIFile") }
+                            }
+                        }
+                        if let next = page.next {
+                            Button("加载更多") { Task { await refresh(page.path, cursor: next) } }
+                        }
+                    }
+                }
+                if loading { ProgressView() }
+                if let error {
+                    Text(error).foregroundStyle(.secondary)
+                    Button("重试") { Task { await refresh(page?.path ?? "") } }
+                }
+            }
+            .navigationTitle("工作区")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("完成") { dismiss() } }
+                ToolbarItem(placement: .topBarTrailing) {
+                    NavigationLink {
+                        ChatWorkspaceGit(load: git)
+                    } label: { Label("Git", image: "OpenAIBranch") }
+                }
+            }
+            .task { if page == nil { await refresh("") } }
+            .refreshable { await refresh(page?.path ?? "") }
+        }
+    }
+
+    private func refresh(_ path: String, cursor: String? = nil) async {
+        guard !loading else { return }
+        loading = true
+        error = nil
+        defer { loading = false }
+        do {
+            var result = try await list(path, cursor)
+            if cursor != nil, let previous = page, previous.path == result.path {
+                result.entries.insert(contentsOf: previous.entries, at: 0)
+            }
+            page = result
+        } catch is CancellationError {} catch { self.error = error.localizedDescription }
+    }
+}
+
+private struct WorkspaceTextPreview: View {
+    let name: String
+    let load: @MainActor () async throws -> ChatWorkspaceBrowser.Preview
+    @State private var text: String?
+    @State private var error: String?
+
+    var body: some View {
+        ScrollView {
+            if let text {
+                Text(text.isEmpty ? "文件为空" : text).font(.system(.body, design: .monospaced))
+                    .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding()
+            } else if let error { Text(error).foregroundStyle(.secondary).padding() }
+            else { ProgressView().padding() }
+        }
+        .navigationTitle(name)
+        .navigationBarTitleDisplayMode(.inline)
+        .task {
+            do { text = try await load().text }
+            catch is CancellationError {} catch { self.error = error.localizedDescription }
+        }
+    }
+}
+
+private struct ChatWorkspaceGit: View {
+    struct Snapshot: Decodable, Sendable {
+        struct Change: Decodable, Sendable { let path: String; let state: String }
+        let branch: String
+        let changes: [Change]
+        let working: String
+        let staged: String
+        let truncated: Bool
+    }
+
+    let load: @MainActor () async throws -> Snapshot
+    @State private var status: Snapshot?
+    @State private var error: String?
+
+    var body: some View {
+            List {
+                if let status {
+                    Section("分支") { Text(status.branch) }
+                    Section("变更") {
+                        if status.changes.isEmpty { Text("没有 Git 变更").foregroundStyle(.secondary) }
+                        ForEach(Array(status.changes.enumerated()), id: \.offset) { _, change in
+                            LabeledContent(change.path, value: change.state)
+                        }
+                    }
+                    if !status.staged.isEmpty {
+                        Section("已暂存") { patch(status.staged) }
+                    }
+                    if !status.working.isEmpty {
+                        Section("未暂存") { patch(status.working) }
+                    }
+                    if status.truncated { Text("变更较多，已显示部分结果。").foregroundStyle(.secondary) }
+                } else if let error {
+                    Text(error).foregroundStyle(.secondary)
+                    Button("重试") { Task { await refresh() } }
+                } else { ProgressView() }
+            }
+            .navigationTitle("Git")
+            .navigationBarTitleDisplayMode(.inline)
+            .task { await refresh() }
+            .refreshable { await refresh() }
+    }
+
+    private func patch(_ text: String) -> some View {
+        ScrollView(.horizontal) {
+            Text(text).font(.system(.footnote, design: .monospaced)).textSelection(.enabled)
+        }
+    }
+
+    private func refresh() async {
+        do { status = try await load(); error = nil }
+        catch is CancellationError { }
+        catch { self.error = error.localizedDescription }
+    }
+}
+
+private struct ChatImageGallery: View {
+    let selection: ChatGallerySelection
+    let close: () -> Void
+    let load: @MainActor (ChatImageReference) async throws -> UIImage
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var selectedID: String
+    @State private var sharedPage: (id: String, image: UIImage)?
+    @State private var controlsVisible = true
+    @State private var ready = false
+    @State private var showingImage = false
+    @State private var closing = false
+    @State private var pullDistance: CGFloat = 0
+    @State private var pullAxis: Axis?
+    @State private var zoomed = false
+    @State private var zoomFrame: (() -> CGRect?)?
+    @State private var transitionImage: UIImage?
+    @State private var transitionProgress: CGFloat = 0
+    @State private var transitionOffset: CGFloat = 0
+    @State private var dismissalFrame: CGRect?
+
+    init(selection: ChatGallerySelection, close: @escaping () -> Void,
+         load: @escaping @MainActor (ChatImageReference) async throws -> UIImage) {
+        self.selection = selection
+        self.close = close
+        self.load = load
+        _selectedID = State(initialValue: selection.id)
+        _transitionImage = State(initialValue: selection.thumbnail)
+    }
+
+    private var hasOrigin: Bool { !selection.origin.isEmpty && !reduceMotion }
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            GeometryReader { geometry in
+                let bounds = CGRect(origin: .zero, size: geometry.size)
+                ZStack(alignment: .topLeading) {
+                    Color.black.opacity(transitionProgress * max(0.25, 1 - pullDistance / 430))
+                    TabView(selection: $selectedID) {
+                        ForEach(selection.images) { reference in
+                            ChatGalleryPage(reference: reference, selected: selectedID == reference.id,
+                                initial: reference.id == selection.id ? selection.thumbnail : nil,
+                                load: { try await load(reference) },
+                                loaded: { image in
+                                    if selectedID == reference.id { sharedPage = image.map { (reference.id, $0) } }
+                                }, zoomChanged: { enlarged, frame in
+                                    if selectedID == reference.id {
+                                        zoomed = enlarged
+                                        zoomFrame = enlarged ? frame : nil
+                                    }
+                                }, toggleControls: {
+                                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) { controlsVisible.toggle() }
+                                })
+                                .tag(reference.id)
+                        }
+                    }
+                    .tabViewStyle(.page(indexDisplayMode: .never))
+                    .offset(y: pullDistance)
+                    .opacity(showingImage ? 1 : 0)
+                    .allowsHitTesting(showingImage && !closing)
+                    .accessibilityHidden(!showingImage || closing)
+                    .simultaneousGesture(pullGesture)
+                    if !showingImage, let transitionImage {
+                        let global = geometry.frame(in: .global)
+                        let origin = selection.origin.offsetBy(dx: -global.minX, dy: -global.minY)
+                        let destination = dismissalFrame?.offsetBy(dx: -global.minX, dy: -global.minY) ??
+                            fitted(transitionImage.size, in: bounds).offsetBy(dx: 0, dy: transitionOffset)
+                        let source = hasOrigin ? origin : destination
+                        let progress = transitionProgress
+                        let frame = CGRect(x: mix(source.minX, destination.minX, progress),
+                                           y: mix(source.minY, destination.minY, progress),
+                                           width: mix(source.width, destination.width, progress),
+                                           height: mix(source.height, destination.height, progress))
+                        Image(uiImage: transitionImage).resizable()
+                            .aspectRatio(contentMode: selection.cropped && hasOrigin ? .fill : .fit)
+                            .frame(width: frame.width, height: frame.height)
+                            .clipShape(RoundedRectangle(cornerRadius: hasOrigin ? 11 * (1 - progress) : 0))
+                            .position(x: frame.midX, y: frame.midY)
+                            .opacity(hasOrigin ? 1 : progress)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                }
+            }
+            .ignoresSafeArea()
+            if controlsVisible && ready && !closing {
+                HStack {
+                    Button(action: dismissGallery) { controlIcon("OpenAIX") }
+                        .accessibilityLabel("关闭预览")
+                    Spacer()
+                    if let sharedPage, sharedPage.id == selectedID,
+                       let reference = selection.images.first(where: { $0.id == selectedID }) {
+                        let image = Image(uiImage: sharedPage.image)
+                        ShareLink(item: image, preview: SharePreview(reference.name, image: image)) { controlIcon("OpenAIShare") }
+                            .accessibilityLabel("共享图片")
+                    }
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 16)
+                .padding(.top, 6)
+                .transition(.opacity)
+            }
+        }
+        .preferredColorScheme(.dark)
+        .accessibilityAction(.escape) { dismissGallery() }
+        .onChange(of: selectedID) { _, _ in zoomed = false; zoomFrame = nil }
+        .task {
+            await Task.yield()
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.28)) {
+                transitionProgress = 1
+            } completion: {
+                guard !closing else { return }
+                showingImage = true
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) { ready = true }
+            }
+        }
+    }
+
+    private var pullGesture: some Gesture {
+        DragGesture(minimumDistance: 10)
+            .onChanged { value in
+                guard !zoomed, !closing else { return }
+                if pullAxis == nil {
+                    pullAxis = value.translation.height > abs(value.translation.width) * 1.2 ? .vertical : .horizontal
+                }
+                if pullAxis == .vertical { pullDistance = max(0, value.translation.height) }
+            }
+            .onEnded { value in
+                let wasPulling = pullAxis == .vertical
+                pullAxis = nil
+                guard wasPulling, !closing else { return }
+                if pullDistance > 85 || (pullDistance > 35 && value.predictedEndTranslation.height > 155) {
+                    dismissGallery()
+                } else {
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { pullDistance = 0 }
+                }
+            }
+    }
+
+    private func dismissGallery() {
+        guard !closing else { return }
+        closing = true
+        if let image = sharedPage, image.id == selectedID { transitionImage = image.image }
+        transitionOffset = pullDistance
+        dismissalFrame = zoomFrame?()
+        showingImage = false
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.23)) {
+            transitionProgress = 0
+        } completion: { close() }
+    }
+
+    private func controlIcon(_ name: String) -> some View {
+        Image(name).resizable().scaledToFit().frame(width: 22, height: 22)
+            .foregroundStyle(.white)
+            .frame(width: 44, height: 44)
+            .background(.white.opacity(0.14), in: Circle())
+            .contentShape(Circle())
+    }
+
+    private func fitted(_ size: CGSize, in bounds: CGRect) -> CGRect {
+        guard size.width > 0, size.height > 0 else { return bounds }
+        let scale = min(bounds.width / size.width, bounds.height / size.height)
+        let width = scale * size.width, height = scale * size.height
+        return CGRect(x: bounds.midX - width / 2, y: bounds.midY - height / 2, width: width, height: height)
+    }
+
+    private func mix(_ start: CGFloat, _ end: CGFloat, _ progress: CGFloat) -> CGFloat {
+        start + (end - start) * progress
+    }
+}
+
+private struct ChatGalleryPage: View {
+    let reference: ChatImageReference
+    let selected: Bool
+    let initial: UIImage?
+    let load: @MainActor () async throws -> UIImage
+    let loaded: (UIImage?) -> Void
+    let zoomChanged: (Bool, @escaping () -> CGRect?) -> Void
+    let toggleControls: () -> Void
+    @State private var image: UIImage?
+    @State private var failure: String?
+    @State private var retry = 0
+
+    var body: some View {
+        Group {
+            if let display = image ?? initial {
+                ChatGalleryZoom(image: display, label: reference.name, selected: selected,
+                                onZoom: zoomChanged, onTap: toggleControls)
+            } else if let failure {
+                ContentUnavailableView {
+                    Label("无法打开图片", image: "OpenAIImageSquare")
+                } description: {
+                    Text(failure)
+                } actions: {
+                    Button("重新加载") { self.failure = nil; retry += 1 }
+                }
+            } else { ProgressView() }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .task(id: selected ? retry : -1) {
+            guard selected else { return }
+            loaded(image ?? initial)
+            guard image == nil else { return }
+            do {
+                let result = try await load()
+                try Task.checkCancellation()
+                image = result
+                loaded(result)
+            } catch where !Task.isCancelled {
+                failure = error.localizedDescription
+            } catch {}
+        }
+    }
+}
+
+private struct ChatGalleryZoom: UIViewRepresentable {
+    let image: UIImage
+    let label: String
+    let selected: Bool
+    let onZoom: (Bool, @escaping () -> CGRect?) -> Void
+    let onTap: () -> Void
+
+    func makeUIView(context: Context) -> ZoomScrollView { ZoomScrollView() }
+
+    func updateUIView(_ view: ZoomScrollView, context: Context) {
+        view.onTap = onTap
+        view.onZoom = onZoom
+        view.picture.accessibilityLabel = label
+        if !selected && view.zoomScale > 1 { view.setZoomScale(1, animated: false) }
+        if view.picture.image !== image {
+            view.picture.image = image
+            view.setNeedsLayout()
+        }
+    }
+
+    final class ZoomScrollView: UIScrollView, UIScrollViewDelegate {
+        let picture = UIImageView()
+        var onZoom: ((Bool, @escaping () -> CGRect?) -> Void)?
+        var onTap: (() -> Void)?
+        private var fittedViewport: CGSize = .zero
+        private var imageRatio: CGFloat = 0
+        private var wasZoomed = false
+
+        init() {
+            super.init(frame: .zero)
+            delegate = self
+            minimumZoomScale = 1
+            maximumZoomScale = 4
+            contentInsetAdjustmentBehavior = .never
+            showsHorizontalScrollIndicator = false
+            showsVerticalScrollIndicator = false
+            panGestureRecognizer.isEnabled = false
+            picture.contentMode = .scaleAspectFit
+            picture.isAccessibilityElement = true
+            picture.accessibilityTraits = .image
+            addSubview(picture)
+            let double = UITapGestureRecognizer(target: self, action: #selector(doubleTap(_:)))
+            double.numberOfTapsRequired = 2
+            let single = UITapGestureRecognizer(target: self, action: #selector(singleTap))
+            single.require(toFail: double)
+            addGestureRecognizer(double)
+            addGestureRecognizer(single)
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            guard let size = picture.image?.size, size.width > 0, size.height > 0,
+                  bounds.width > 0, bounds.height > 0 else { return }
+            let ratio = size.width / size.height
+            if fittedViewport != bounds.size || abs(imageRatio - ratio) > 0.005 {
+                fittedViewport = bounds.size
+                imageRatio = ratio
+                setZoomScale(1, animated: false)
+                let scale = min(bounds.width / size.width, bounds.height / size.height)
+                picture.frame = CGRect(origin: .zero, size: CGSize(width: size.width * scale, height: size.height * scale))
+                contentSize = picture.frame.size
+            }
+            centerPicture()
+        }
+
+        func viewForZooming(in scrollView: UIScrollView) -> UIView? { picture }
+
+        func scrollViewDidZoom(_ scrollView: UIScrollView) {
+            centerPicture()
+            let enlarged = zoomScale > 1.01
+            if enlarged != wasZoomed {
+                wasZoomed = enlarged
+                panGestureRecognizer.isEnabled = enlarged
+                onZoom?(enlarged, { [weak self] in
+                    guard let self else { return nil }
+                    return picture.convert(picture.bounds, to: nil)
+                })
+            }
+        }
+
+        private func centerPicture() {
+            let horizontal = max(0, bounds.width - contentSize.width) / 2
+            let vertical = max(0, bounds.height - contentSize.height) / 2
+            let centering = UIEdgeInsets(top: vertical, left: horizontal, bottom: vertical, right: horizontal)
+            if centering != contentInset { contentInset = centering }
+        }
+
+        @objc private func singleTap() { onTap?() }
+
+        @objc private func doubleTap(_ tap: UITapGestureRecognizer) {
+            if zoomScale > 1.01 { setZoomScale(1, animated: true); return }
+            let point = tap.location(in: picture)
+            let width = bounds.width / 2, height = bounds.height / 2
+            zoom(to: CGRect(x: point.x - width / 2, y: point.y - height / 2, width: width, height: height), animated: true)
+        }
+    }
+}
+private extension EnvironmentValues {
+    var chatLayoutChange: @MainActor (() -> Void) -> Void {
+        get { self[ChatLayoutChangeKey.self] }
+        set { self[ChatLayoutChangeKey.self] = newValue }
+    }
+}
+
+struct WorkspaceChat: View {
+    let device: String
+    let session: WorkspaceSession
+    let flow: AuthFlow
+    let openSession: ((String, WorkspaceSession) -> Void)?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.colorScheme) private var colorScheme
+    @AppStorage private var draft: String
+    @AppStorage private var pendingID: String
+    @AppStorage private var pendingTurnID: String
+    @AppStorage private var draftJPEG: Data
+    @AppStorage private var attachmentMetadata: Data
+    @AppStorage private var modelID: String
+    @AppStorage private var effort: String
+    @AppStorage private var speed: String
+    @AppStorage private var skillID: String
+    @State private var messages: [ChatSnapshot.Message]?
+    @State private var timeline: [ChatTimelineRow] = []
+    @State private var run: ChatRun?
+    @State private var externalRunning = false
+    @State private var externalTurnId: String?
+    @State private var latestStatusTime: Int?
+    @State private var historyCursor: String?
+    @State private var historyKnown = false
+    @State private var extendedHistory = false
+    @State private var paging = false
+    @State private var pagingError: String?
+    @State private var chatRequests: [ChatRequest] = []
+    @State private var answeringRequest: String?
+    @State private var files: [ChatFileReference] = []
+    @State private var downloadingFile: String?
+    @State private var document: ChatPreviewFile?
+    @State private var fileReview: ChatFileReview?
+    @State private var turnAction: ChatTurnAction?
+    @State private var undoneTurns: Set<String> = []
+    @AppStorage private var pendingTurnAction: Data
+    @AppStorage private var pendingChatRequest: String
+    @State private var inspectedRequest: ChatRequest?
+    @State private var requestReceiptLabel: String?
+    @State private var checkingRequest = false
+    @State private var canSend = false
+    @State private var submitting = false
+    @State private var stopping = false
+    @State private var error: String?
+    @State private var atBottom = true
+    @State private var followingLatest = true
+    @State private var userScrolling = false
+    @State private var imagePageCursors: [String: String] = [:]
+    @State private var position = ScrollPosition(idType: String.self)
+    @State private var revision = 0
+    @State private var acceptedText: String?
+    @State private var acceptedAttachments: [ChatAttachmentDraft] = []
+    @State private var userRowBeforeSend: String?
+    @State private var scrollDriver = ChatScrollDriver()
+    @State private var showingWorkspace = false
+    @State private var confirmingReset = false
+    @State private var gallery: ChatGallerySelection?
+    @State private var restoreGalleryFocus = false
+    @State private var composerHeight: CGFloat = 56
+    @State private var viewportWidth: CGFloat = 0
+    @FocusState private var composerFocused: Bool
+    @State private var imageCache = ChatThumbnailCache()
+    @State private var options: ChatComposerOptions?
+    @State private var optionsLoading = false
+    @State private var optionsError = false
+    @State private var composerPanel: ChatComposerPanel?
+    @State private var configuration = false
+    @State private var resumeEffort = false
+    @State private var resumeEditing = false
+    @State private var camera = false
+    @State private var photoPicker = false
+    @State private var selectedPhotos: [PhotosPickerItem] = []
+    @State private var attachmentProgress: Double?
+    @State private var checkingDelivery = false
+    @State private var liveCursor = ""
+    @State private var liveText: [ChatLiveText] = []
+    @State private var liveOutputs: [ChatLiveText] = []
+    @State private var liveAvailable = false
+    @State private var queueEntries: [ChatQueuedEntry] = []
+    @State private var cancellingQueueID: String?
+    @State private var selectedQueueEntry: ChatQueuedEntry?
+    @State private var filePicker = false
+    @State private var speech = AVSpeechSynthesizer()
+    @State private var dictation = ChatDictation()
+    @State private var restoredCache = false
+    @State private var refreshedAt: Date?
+    @State private var loadingRevision: Int?
+    #if CHAT_CAPTURE
+    @State private var keyboardProbe: UIWindow?
+    #endif
+
+    init(device: String, session: WorkspaceSession, flow: AuthFlow, openSession: ((String, WorkspaceSession) -> Void)? = nil) {
+        self.device = device
+        self.session = session
+        self.flow = flow
+        self.openSession = openSession
+        let key = "Farlink.Chat.\(device).\(session.id)"
+        _draft = AppStorage(wrappedValue: "", key + ".draft")
+        _pendingID = AppStorage(wrappedValue: "", key + ".request")
+        _pendingTurnID = AppStorage(wrappedValue: "", key + ".request-turn")
+        _draftJPEG = AppStorage(wrappedValue: Data(), key + ".jpeg")
+        _attachmentMetadata = AppStorage(wrappedValue: Data(), key + ".attachment-metadata")
+        _modelID = AppStorage(wrappedValue: "", key + ".model")
+        _effort = AppStorage(wrappedValue: "", key + ".effort")
+        _speed = AppStorage(wrappedValue: "", key + ".speed")
+        _skillID = AppStorage(wrappedValue: "", key + ".skill")
+        _pendingTurnAction = AppStorage(wrappedValue: Data(), key + ".pending-action")
+        _pendingChatRequest = AppStorage(wrappedValue: "", key + ".pending-request")
+    }
+
+    private var running: Bool { run?.status == "running" }
+
+    private var activeTurnId: String? { running ? run?.turnId : externalTurnId }
+
+    private var cacheScope: ChatDiskCache.Scope? {
+        flow.session.map { .init(account: $0.account.id, device: device, chat: session.id) }
+    }
+
+    private var draftAttachments: [ChatAttachmentDraft] {
+        (try? JSONDecoder().decode([ChatAttachmentDraft].self, from: attachmentMetadata)) ?? []
+    }
+
+    private var hasAttachments: Bool { !draftAttachments.isEmpty || !draftJPEG.isEmpty }
+
+    private var hasDraft: Bool { !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || hasAttachments }
+
+    private var selectedModel: ChatComposerOptions.Model? {
+        options?.models.first { $0.id == modelID } ?? options?.models.first(where: \.isDefault)
+    }
+
+    private var outgoing: String? {
+        let text = submitting || !pendingID.isEmpty ? draft.trimmingCharacters(in: .whitespacesAndNewlines) : acceptedText
+        if let latest = timeline.last(where: { $0.kind == "user" }),
+           latest.id != userRowBeforeSend, latest.text == text,
+           text?.isEmpty == false || !latest.images.isEmpty {
+            return nil
+        }
+        return text
+    }
+
+    private var outgoingAttachments: [ChatAttachmentDraft] {
+        guard outgoing != nil else { return [] }
+        return submitting && acceptedText == nil || !pendingID.isEmpty ? draftAttachments : acceptedAttachments
+    }
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            transcript
+                .ignoresSafeArea(.keyboard, edges: .bottom)
+            Color(uiColor: .systemBackground)
+                .frame(height: 72)
+                .offset(y: 58)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            if composerPanel != nil {
+                Color.clear.contentShape(Rectangle()).onTapGesture { showPanel(nil) }
+                    .accessibilityHidden(true)
+            }
+            composer
+                .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height in
+                    if !composerFocused { composerHeight = height }
+                }
+                .background(alignment: .bottom) { composerBackdrop }
+                .overlay(alignment: .top) { returnToBottomButton }
+            panelOverlay
+        }
+        .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { viewportWidth = $0 }
+        .navigationTitle(session.title)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.visible, for: .navigationBar)
+        .toolbar(.hidden, for: .tabBar)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { showingWorkspace = true } label: {
+                    Image("OpenAIFolder").resizable().scaledToFit()
+                        .frame(width: 23, height: 23)
+                        .foregroundStyle(.primary)
+                }
+                .tint(.primary)
+                .accessibilityLabel("打开工作区")
+            }
+        }
+        .sheet(isPresented: $showingWorkspace) {
+            ChatWorkspaceBrowser(list: { path, _ in
+                .init(path: path, name: "Farlink", entries: [
+                    .init(name: "Sources", path: "Sources", kind: "directory"),
+                    .init(name: "README.md", path: "README.md", kind: "file")
+                ], next: nil)
+            }, read: { _ in .init(text: "这是演示工作区。") }) {
+                .init(branch: "main", changes: [.init(path: "WorkspaceChat.swift", state: " M")],
+                      working: "-旧输入区\n+独立输入区", staged: "", truncated: false)
+            }
+        }
+        .task { await prepareCapture(ProcessInfo.processInfo.environment["FARLINK_CHAT_CAPTURE"] ?? "compact") }
+        .refreshable { await loadOlder() }
+        .fullScreenCover(item: $gallery, onDismiss: {
+            if restoreGalleryFocus {
+                restoreGalleryFocus = false
+                composerFocused = true
+            }
+        }) { selection in
+            ChatImageGallery(selection: selection, close: {
+                setGallery(nil)
+            }) { image in
+                #if CHAT_CAPTURE
+                if image.id.hasPrefix("fixture-"),
+                   let fixture = UIImage(named: image.id == "fixture-photo-two" ? "FarlinkWordmark" : "FarlinkMark") {
+                    return fixture
+                }
+                #endif
+                if selection.isDraft {
+                    if image.id == "legacy-draft", let decoded = UIImage(data: draftJPEG) { return decoded }
+                    guard let scope = cacheScope, let item = draftAttachments.first(where: { $0.id == image.id }),
+                          let original = await ChatDiskCache.shared.read(item.key, in: scope),
+                          let decoded = UIImage(data: original.data) else { throw AuthFailure.unexpected }
+                    return decoded
+                }
+                guard let decoded = UIImage(data: try await imageBytes(image.id)) else { throw AuthFailure.unexpected }
+                return decoded
+            }
+            .presentationBackground(.clear)
+        }
+        .sheet(item: $document) { file in
+            ChatQuickLook(url: file.url)
+                .ignoresSafeArea()
+                .onDisappear { try? FileManager.default.removeItem(at: file.url.deletingLastPathComponent()) }
+        }
+        .sheet(item: $fileReview) { review in
+            ChatChangesSheet(changes: review.changes)
+        }
+        .sheet(item: $inspectedRequest) { selected in
+            let current = chatRequests.first { $0.id == selected.id }
+            let available = current?.state == "pending" && canSend && answeringRequest == nil
+            if selected.kind == "mcp", current != nil {
+                ChatMCPForm(request: selected, canSubmit: available) { values in
+                    Task { await respond(to: selected, form: values) }
+                }
+            } else if selected.kind == "file", current != nil {
+                ChatChangesSheet(changes: selected.changes ?? [], allowApproval: available &&
+                    selected.reviewIncomplete == false && selected.decisions.contains("accept")) {
+                    Task { await respond(to: selected, decision: "accept") }
+                }
+            } else {
+                ContentUnavailableView("请求已更新或结束", systemImage: "clock",
+                    description: Text("关闭后可在聊天中查看最新状态。"))
+                    .presentationDetents([.medium])
+            }
+        }
+        .sheet(item: $turnAction) { action in
+            ChatTurnActionSheet(action: action, recovery: !pendingTurnAction.isEmpty,
+                prepare: { try await prepareTurnAction(action) },
+                perform: { try await performTurnAction(action, revision: $0, check: $1) })
+        }
+        .sheet(isPresented: $configuration, onDismiss: {
+            restoreComposerFocus()
+            if resumeEffort { resumeEffort = false; showPanel(.effort) }
+        }) {
+            ChatModelConfiguration(options: options, model: $modelID, effort: $effort, speed: $speed)
+        }
+        .fullScreenCover(isPresented: $camera, onDismiss: restoreComposerFocus) {
+            ChatAttachmentCamera { image in
+                if let image { Task { await stageImage(image) } }
+                camera = false
+            }.ignoresSafeArea()
+        }
+        .photosPicker(isPresented: $photoPicker, selection: $selectedPhotos, maxSelectionCount: 4, matching: .images)
+        .onChange(of: photoPicker) { _, open in
+            if !open && selectedPhotos.isEmpty { restoreComposerFocus() }
+        }
+        .task(id: selectedPhotos) {
+            guard !selectedPhotos.isEmpty else { return }
+            defer { selectedPhotos = []; restoreComposerFocus() }
+            for item in selectedPhotos {
+                guard !Task.isCancelled, draftAttachments.count < 4 else { break }
+                do {
+                    if let bytes = try await item.loadTransferable(type: Data.self) { await stageImageData(bytes) }
+                } catch where !Task.isCancelled { self.error = "无法读取所选照片。" }
+                catch {}
+            }
+        }
+        .fileImporter(isPresented: $filePicker, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+            Task {
+                defer { restoreComposerFocus() }
+                switch result {
+                case .success(let urls):
+                    for url in urls.prefix(4) { await stageFile(url) }
+                case .failure: error = "无法读取所选文件。"
+                }
+            }
+        }
+        .confirmationDialog("结束发送核对", isPresented: $confirmingReset, titleVisibility: .visible) {
+            Button("保留草稿") { pendingID = ""; pendingTurnID = ""; error = nil }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("请先查看会话记录，确认这条消息是否已送达。")
+        }
+        .alert("移出队列？", isPresented: Binding(get: { selectedQueueEntry != nil }, set: {
+            if !$0 { selectedQueueEntry = nil }
+        }), presenting: selectedQueueEntry) { entry in
+            Button("移出", role: .destructive) { Task { await cancelQueued(entry) } }
+            Button("取消", role: .cancel) {}
+        } message: { _ in Text("电脑将取消这条尚未发送的排队消息。") }
+        .onDisappear { speech.stopSpeaking(at: .immediate); dictation.stop() }
+        .onChange(of: scenePhase) { _, phase in if phase == .background { dictation.stop() } }
+    }
+
+    @ViewBuilder
+    private var historyHeader: some View {
+        if paging || historyCursor != nil || pagingError != nil || (extendedHistory && historyKnown) {
+            VStack(spacing: 4) {
+                if paging {
+                    ProgressView().controlSize(.small).accessibilityLabel("正在读取更早消息")
+                } else if let pagingError {
+                    Text(pagingError)
+                    Button("重试读取") { Task { await loadOlder() } }.buttonStyle(.plain)
+                } else if historyCursor != nil {
+                    Button("加载更早消息") { Task { await loadOlder() } }.buttonStyle(.plain)
+                } else {
+                    Text("已到最早消息")
+                }
+            }
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, minHeight: 28)
+        }
+    }
+
+    private func prepareCapture(_ name: String) async {
+        let picture = ChatImageReference(id: name == "image-unavailable" ? "fixture-missing" : "fixture-image", name: "验收示例")
+        if name != "image-unavailable", let image = UIImage(named: "FarlinkMark") { imageCache[device + ":" + session.id + ":" + picture.id] = image }
+        let active = name == "active" || name == "active-draft" || name == "live"
+        func row(_ id: String, kind: String, text: String? = nil, title: String? = nil,
+                 phase: String? = nil, images: [ChatImageReference] = [], turnID: String = "fixture-turn") -> ChatTimelineRow {
+            ChatTimelineRow(id: id, kind: kind, text: text, title: title, status: nil,
+                command: kind == "activity" ? "swift --version" : nil,
+                output: kind == "activity" ? "Swift 6" : nil, files: id == "change" ? ["WorkspaceChat.swift"] : nil, detail: nil, images: images,
+                turnId: turnID, turnStatus: active ? "inProgress" : "completed", turnDurationMs: 4200, phase: phase,
+                turnStartedAt: Int(Date().timeIntervalSince1970 * 1000) - 4200,
+                activityType: kind == "activity" ? (id == "cmd" ? "commandExecution" : id == "change" ? "fileChange" : "imageView") : nil,
+                durationMs: nil, exitCode: nil, readNames: nil,
+                changes: id == "change" ? [.init(path: "Sources/WorkspaceChat.swift", kind: "update", movePath: nil,
+                    diff: "@@ -1,2 +1,2 @@\n-旧的聊天标题\n+更新后的聊天标题\n 其余正文",
+                    truncated: false, added: 1, removed: 1)] : nil)
+        }
+        messages = []
+        canSend = name != "offline"
+        draft = name == "plugins" ? "@" : name == "active-draft" ? "补充一个要求" : ""
+        pendingID = name == "delivery" ? "fixture-pending" : ""
+        if name == "delivery" || name == "long-draft" {
+            draft = String(repeating: "长草稿保留在输入框中，操作按钮沿底部排列。", count: 5)
+        }
+        if name == "queue" {
+            queueEntries = [.init(id: "queue-one", state: "queued", text: "当前任务结束后，请继续检查附件。", attachmentCount: 1),
+                            .init(id: "queue-two", state: "uncertain", text: "最后整理检查结果。", attachmentCount: 0)]
+        }
+        if name == "live" {
+            liveAvailable = true
+            liveText = [.init(id: "fixture-live", turnId: "fixture-turn", text: "继续读取本轮记录，正在更新这条回复。")]
+        }
+        if name == "activity-expanded" {
+            liveOutputs = [.init(id: "cmd", turnId: "fixture-turn", text: "Swift 6\nTarget: arm64-apple-ios26.0\n命令输出持续更新。")]
+        }
+        attachmentMetadata = Data()
+        if name == "multi-attachments" || name == "draft-preview" {
+            let preview = UIImage(named: "FarlinkMark")?.jpegData(compressionQuality: 0.75)
+            attachmentMetadata = (try? JSONEncoder().encode([
+                ChatAttachmentDraft(id: "fixture-draft-photo", name: "照片.jpg", thumbnail: preview),
+                ChatAttachmentDraft(id: "draft-pdf", name: "报告.pdf", thumbnail: nil),
+                ChatAttachmentDraft(id: "draft-table", name: "数据.csv", thumbnail: nil),
+            ])) ?? Data()
+        }
+        options = .init(models: [.init(id: "fixture", name: "GPT-6.2 Astra", isDefault: true, defaultEffort: "medium",
+            efforts: ["minimal", "low", "medium", "high", "xhigh"], speeds: [.init(id: "fast", name: "快速")])],
+            skills: ["创建图像", "绘图", "Figma", "Template Creator"].enumerated().map { index, title in
+                .init(id: "skill-\(index)", name: title, detail: "")
+            })
+        let table = """
+        | 名字 | 字符组合 | 示例域名 | 备注 |
+        | --- | --- | --- | --- |
+        | SilkPath | k-h | `silkpath.invalid` | 示例一 |
+        | RoamLine | m-l | `roamline.invalid` | 示例二 |
+        | LinkLane | k-b | `linklane.invalid` | 示例三 |
+
+        **已完成演示列表**。可以横向滚动查看其他列。
+        """
+        let prompt = name == "long" ? String(repeating: "这是用于对照长消息折叠的文本。", count: 14) : "帮我比较这三个名称。"
+        if name != "empty" {
+            timeline = [row("user", kind: "user", text: prompt, images: ["image", "image-unavailable"].contains(name) ? [picture] : []),
+                        row("note", kind: "assistant", text: "我先核对候选项。", phase: "commentary"),
+                        row("cmd", kind: "activity", title: "执行命令"),
+                        row("view", kind: "activity", title: "查看图片", images: [picture]),
+                        row("change", kind: "activity", title: "文件变更")]
+            if !active {
+                timeline.append(row("reply", kind: "assistant", text: table, phase: "final_answer",
+                                    images: name == "image" ? [picture] : []))
+            } else { externalRunning = true; externalTurnId = "fixture-turn" }
+            if name == "bubble-card" {
+                timeline.append(row("next", kind: "user",
+                    text: "请检查演示模型列表和选择器。",
+                    turnID: "fixture-next"))
+            }
+        }
+        if name == "git-view" {
+            showingWorkspace = true
+        }
+        if name.hasPrefix("reading-") {
+            timeline = (1...18).flatMap { n in
+                let turnID = "reading-turn-\(n)"
+                return [row("reading-user-\(n)", kind: "user", text: "第 \(n) 条历史消息", turnID: turnID),
+                        row("reading-reply-\(n)", kind: "assistant",
+                            text: "这段历史包含多行正文，用于检查有新输出时阅读位置是否保持。", phase: "final_answer", turnID: turnID)]
+            }
+            await Task.yield()
+            position.scrollTo(id: "reading-turn-4", anchor: .top)
+            followingLatest = false
+            if name == "reading-keyboard" || name == "reading-dismissed" {
+                composerFocused = true
+                draft = "输入中的草稿"
+                try? await Task.sleep(for: .milliseconds(220))
+                draft += String(repeating: "，模拟接着输入更长的消息", count: 6)
+            }
+            try? await Task.sleep(for: .milliseconds(600))
+            timeline.append(row("new-command", kind: "activity", title: "后台命令已完成", turnID: "new-turn"))
+            timeline.append(row("new-reply", kind: "assistant", text: "最新输出", phase: "final_answer", turnID: "new-turn"))
+            followNewContent()
+            if name == "reading-dismissed" { closeComposer() }
+            return
+        }
+        if name == "offline" { error = "电脑离线，已显示本机记录。" }
+        if name == "history-top" || name == "history-loaded" {
+            historyKnown = true
+            historyCursor = name == "history-top" ? "fixture-older" : nil
+            extendedHistory = name == "history-loaded"
+            if extendedHistory {
+                timeline.insert(contentsOf: [row("old-user", kind: "user", text: "这是更早的提问。", turnID: "fixture-old"),
+                    row("old-reply", kind: "assistant", text: "这是从前一页补回的历史消息。", phase: "final_answer", turnID: "fixture-old")], at: 0)
+            }
+        }
+        if name == "approval" || name == "question" {
+            let question = name == "question"
+            chatRequests = [.init(id: "fixture-request", kind: question ? "question" : "command", turnId: "fixture-turn",
+                reason: question ? "" : "确认本次执行的命令", command: question ? "" : "swift --version",
+                decisions: question ? [] : ["decline", "accept"], questions: question ? [
+                    .init(id: "format", title: "希望用哪种格式生成报告？", options: ["Markdown", "PDF"])
+                ] : [], state: "pending")]
+        }
+        if name == "approval-diff" || name == "mcp-form" {
+            let file = name == "approval-diff"
+            chatRequests = [.init(id: "fixture-sheet", kind: file ? "file" : "mcp", turnId: "fixture-turn",
+                reason: file ? "更新项目说明" : "为报告选择输出格式和详细程度。", command: "",
+                decisions: ["decline", "accept"], questions: [], state: "pending",
+                changes: file ? timeline.first(where: { $0.changes != nil })?.changes : nil,
+                reviewIncomplete: file ? false : nil, serverName: file ? nil : "报告工具",
+                fields: file ? nil : [
+                    .init(id: "format", type: "string", title: "格式", description: nil, required: true,
+                          minLength: nil, maxLength: nil, minimum: nil, maximum: nil,
+                          choices: [.init(value: "markdown", title: "Markdown"), .init(value: "pdf", title: "PDF")],
+                          initial: .text("markdown")),
+                    .init(id: "detail", type: "boolean", title: "包含细节", description: "在报告中附上核对过程。",
+                          required: false, minLength: nil, maxLength: nil, minimum: nil, maximum: nil,
+                          choices: nil, initial: .flag(true)),
+                ])]
+        }
+        try? await Task.sleep(for: .milliseconds(550))
+        switch name {
+        case "focused", "effort", "attachments", "menu-overlap", "plugins", "closed", "keyboard-probe", "active-draft":
+            composerFocused = true
+            try? await Task.sleep(for: .milliseconds(650))
+            if name == "effort" { composerPanel = .effort }
+            if name == "attachments" || name == "menu-overlap" {
+                if name == "menu-overlap" { atBottom = false }
+                showPanel(.attachments)
+            }
+            if name == "plugins" { composerPanel = .plugins }
+            if name == "closed" {
+                showPanel(.attachments)
+                try? await Task.sleep(for: .milliseconds(140))
+                showPanel(nil)
+            }
+            if name == "keyboard-probe",
+               let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first {
+                let window = UIWindow(windowScene: scene)
+                window.windowLevel = .alert + 1
+                let controller = UIViewController()
+                controller.view.backgroundColor = .clear
+                let stripe = UIView()
+                stripe.backgroundColor = .magenta
+                stripe.frame = CGRect(x: 24, y: 496, width: 210, height: 178)
+                controller.view.addSubview(stripe)
+                window.rootViewController = controller
+                window.isUserInteractionEnabled = false
+                window.isHidden = false
+                keyboardProbe = window
+            }
+        case "configuration": configuration = true
+        case "file-review":
+            if let changes = timeline.first(where: { $0.changes != nil })?.changes {
+                fileReview = .init(id: "fixture-turn", changes: changes)
+            }
+        case "undo-confirm":
+            turnAction = .init(id: "fixture-action", turnID: "fixture-turn", kind: .undo)
+        case "approval-diff", "mcp-form":
+            inspectedRequest = chatRequests.first
+        case "draft-preview":
+            openDraftGallery("fixture-draft-photo")
+        case "gallery":
+            setGallery(.init(id: "fixture-photo-two", images: [picture, .init(id: "fixture-photo-two", name: "Farlink 标识")],
+                             origin: CGRect(x: 248, y: 342, width: 102, height: 102),
+                             thumbnail: UIImage(named: "FarlinkWordmark"), cropped: true))
+        case "long", "active", "activity-expanded", "history-top", "history-loaded": position.scrollTo(edge: .top)
+        case "approval", "question", "bubble-card": position.scrollTo(edge: .bottom)
+        default: break
+        }
+    }
+
+    private var transcript: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 22) {
+                if let messages {
+                    historyHeader
+                    if messages.isEmpty && timeline.isEmpty && outgoing == nil && !running {
+                        ContentUnavailableView { Label("暂无消息", image: "OpenAIChat") }
+                    }
+                    ForEach(ChatTurn.group(timeline)) { turn in
+                        VStack(alignment: .leading, spacing: 22) {
+                            turnContent(turn, active: turn.rows.last?.turnStatus == "inProgress" ||
+                                (turn.rows.last?.turnStatus?.isEmpty != false && turn.rows.last?.id == timeline.last?.id &&
+                                    (running || externalRunning)))
+                        }
+                        .id(turn.id)
+                    }
+                    if !timeline.contains(where: { $0.kind != "activity" }) {
+                        ForEach(Array(messages.enumerated()), id: \.offset) { _, message in
+                            if message.isUser { userBubble(message.text) }
+                            else { replyText(message.text) }
+                        }
+                    }
+                    if let outgoing {
+                        VStack(alignment: .trailing, spacing: 8) {
+                            if !outgoingAttachments.isEmpty {
+                                ScrollView(.horizontal) {
+                                    HStack(spacing: 6) {
+                                        ForEach(outgoingAttachments) { item in
+                                            if let bytes = item.thumbnail, let image = UIImage(data: bytes) {
+                                                Image(uiImage: image).resizable().scaledToFill()
+                                                    .frame(width: 102, height: 102)
+                                                    .clipShape(RoundedRectangle(cornerRadius: 9))
+                                            } else {
+                                                Label(item.name, image: "OpenAIFile").font(.footnote).lineLimit(1)
+                                            }
+                                        }
+                                    }
+                                }
+                                .defaultScrollAnchor(.trailing, for: .alignment)
+                                .scrollIndicators(.hidden)
+                            }
+                            HStack(alignment: .bottom, spacing: 6) {
+                                if submitting && !outgoing.isEmpty { WorkspaceRunningIndicator() }
+                                if !outgoing.isEmpty { userBubble(outgoing) }
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        .id("farlink-outgoing")
+                    }
+                    if !pendingID.isEmpty && !submitting {
+                        HStack(spacing: 10) {
+                            Text("发送结果待确认").foregroundStyle(.secondary)
+                            Button("核对") { Task { await checkDelivery() } }.disabled(checkingDelivery)
+                        }
+                        .font(.footnote)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                    }
+                    ForEach(liveText.filter { entry in
+                        !timeline.contains { $0.id == entry.id && $0.turnId == entry.turnId }
+                    }) { entry in
+                        replyText(entry.text)
+                    }
+                    if !liveAvailable, liveText.isEmpty, let preview = run?.preview, !preview.isEmpty, messages.last?.text != preview {
+                        replyText(preview)
+                    }
+                    ForEach(queueEntries) { entry in queueEntry(entry) }
+                    ForEach(chatRequests) { request in
+                        ChatRequestCard(request: request, sending: answeringRequest == request.id,
+                            canRespond: canSend, decide: { decision in
+                                Task { await respond(to: request, decision: decision) }
+                            }, answer: { answers in
+                                Task { await respond(to: request, answers: answers) }
+                            }, inspect: { inspectedRequest = request },
+                            refresh: { Task { await refreshRequestStatus(request.id) } })
+                    }
+                    if let requestReceiptLabel, !pendingChatRequest.isEmpty,
+                       !chatRequests.contains(where: { $0.id == pendingChatRequest }) {
+                        HStack {
+                            Text(requestReceiptLabel)
+                            Spacer()
+                            Button("核对") { Task { await refreshRequestStatus(pendingChatRequest) } }
+                                .disabled(checkingRequest)
+                        }.font(.footnote).foregroundStyle(.secondary)
+                    }
+                    if (running || externalRunning) && timeline.isEmpty {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text(externalRunning ? "电脑端任务正在执行" : "正在回复").font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
+                    if let pending = try? JSONDecoder().decode(ChatTurnAction.self, from: pendingTurnAction) {
+                        Button("核对上次操作") { turnAction = pending }
+                            .font(.footnote)
+                    }
+                } else if let error {
+                    ContentUnavailableView {
+                        Label("无法读取会话", image: "OpenAIInfoCircle")
+                    } description: {
+                        Text(error)
+                    } actions: {
+                        Button("重试") { Task { await load(restoreCatalog: true) } }
+                    }
+                } else {
+                    ProgressView().frame(maxWidth: .infinity).padding(.top, 22)
+                }
+                Color.clear
+                    .frame(maxWidth: .infinity)
+                    .frame(height: max(1, composerHeight - 22))
+                    .accessibilityHidden(true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 14)
+            .containerRelativeFrame(.horizontal)
+            .scrollTargetLayout()
+            .background { ChatScrollProbe(driver: scrollDriver).allowsHitTesting(false).accessibilityHidden(true) }
+        }
+        .scrollPosition($position)
+        .defaultScrollAnchor(.bottom, for: .initialOffset)
+        .onScrollGeometryChange(for: Bool.self) { geometry in
+            Self.isAtBottom(geometry)
+        } action: { _, value in atBottom = value }
+        .onScrollPhaseChange { _, phase, context in
+            switch phase {
+            case .tracking, .interacting, .decelerating:
+                userScrolling = true
+                followingLatest = false
+            case .idle where userScrolling:
+                userScrolling = false
+                followingLatest = Self.isAtBottom(context.geometry)
+            default: break
+            }
+        }
+        .scrollDismissesKeyboard(.never)
+        .environment(\.chatLayoutChange) { change in
+            followingLatest = false
+            scrollDriver.preserve(change)
+        }
+    }
+
+    @ViewBuilder
+    private var returnToBottomButton: some View {
+        if !atBottom && composerPanel == nil {
+            Button { jumpToBottom() } label: {
+                Image("OpenAIArrowDown").resizable().scaledToFit().frame(width: 30, height: 30)
+                    .frame(width: 45, height: 45)
+                    .background(Color(uiColor: .systemBackground).opacity(0.76), in: Circle())
+                    .glassEffect(.regular.interactive(), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.primary)
+            .accessibilityLabel("返回底部")
+            .offset(y: -47)
+        }
+    }
+
+    private var composer: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            if let attachmentProgress {
+                ProgressView(value: attachmentProgress) { Text("正在传输附件").font(.footnote) }
+            } else if let downloadingFile {
+                HStack(spacing: 7) { ProgressView().controlSize(.small); Text("正在下载 \(downloadingFile)").lineLimit(1) }
+                    .font(.footnote).foregroundStyle(.secondary)
+            } else if let error, messages != nil {
+                Text(error).font(.footnote).foregroundStyle(.secondary)
+            } else if messages != nil && loadingRevision == nil && !canSend {
+                Text("这段会话暂时只能读取。").font(.footnote).foregroundStyle(.secondary)
+            }
+            if !pendingID.isEmpty && !submitting {
+                Button("结束核对，保留草稿") { confirmingReset = true }
+                    .font(.footnote)
+                    .buttonStyle(.borderless)
+            }
+            let expanded = composerExpanded
+            let layout = expanded ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) :
+                AnyLayout(HStackLayout(alignment: .bottom, spacing: 0))
+            VStack(alignment: .leading, spacing: 0) {
+                if expanded { attachmentStrip }
+                layout {
+                if !expanded { addButton }
+                TextField("发送消息", text: $draft, axis: .vertical)
+                    .font(.system(size: 20))
+                    .lineLimit(1...5)
+                    .textFieldStyle(.plain)
+                    .multilineTextAlignment(.leading)
+                    .padding(.horizontal, expanded ? 9 : 5)
+                    .padding(.top, expanded ? 10 : 0)
+                    .frame(maxWidth: .infinity, minHeight: expanded ? 49 : 44,
+                           alignment: expanded ? .topLeading : .leading)
+                    .focused($composerFocused)
+                    .disabled(!canSend || submitting || !pendingID.isEmpty)
+                    .accessibilityLabel("输入消息")
+                HStack(spacing: 6) {
+                    if expanded {
+                        addButton
+                        Button { showPanel(.effort) } label: {
+                            let level = effort.isEmpty ? selectedModel?.defaultEffort : effort
+                            HStack(spacing: 4) {
+                                Text(selectedModel?.composerName ?? (optionsError ? "模型加载失败" : "正在读取模型"))
+                                    .fontWeight(.medium)
+                                if selectedModel != nil, let level { Text(ChatComposerOptions.effortLabel(level)).foregroundStyle(.secondary) }
+                            }
+                            .font(.system(size: 19))
+                            .lineLimit(1)
+                            .padding(.horizontal, 4)
+                            .frame(minHeight: 44)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!pendingID.isEmpty || !canSend)
+                        Spacer(minLength: 0)
+                    }
+                    if expanded || !hasDraft || activeTurnId != nil { microphoneButton }
+                    composerAction
+                }
+                }
+            }
+            .padding(.horizontal, 2)
+            .padding(.vertical, expanded ? 4 : 3)
+            .background(Color(uiColor: .systemBackground).opacity(0.72), in: composerShape)
+            .glassEffect(.regular, in: composerShape)
+            .simultaneousGesture(DragGesture(minimumDistance: 16).onEnded { value in
+                guard composerFocused, value.translation.height > 42,
+                      value.translation.height > abs(value.translation.width) * 1.5 else { return }
+                closeComposer()
+            })
+            .animation(reduceMotion ? nil : expanded ? .easeOut(duration: 0.25) : .easeInOut(duration: 0.18), value: expanded)
+            .opacity(composerPanel == .effort ? 0 : 1)
+        }
+        .padding(.horizontal, composerExpanded ? 12 : 20)
+        .padding(.top, 8)
+            .padding(.bottom, composerFocused || composerPanel != nil ? 12 : 4)
+    }
+
+    private var composerExpanded: Bool {
+        if composerFocused || composerPanel == .effort || composerPanel == .plugins || !pendingID.isEmpty ||
+            draft.contains("\n") || hasAttachments || !skillID.isEmpty { return true }
+        guard !draft.isEmpty else { return false }
+        let width = (draft as NSString).size(withAttributes: [.font: UIFont.systemFont(ofSize: 20)]).width
+        return width > max(64, (viewportWidth > 0 ? viewportWidth : 390) - 148)
+    }
+
+    private var composerBackdrop: some View {
+        Rectangle()
+            .fill(.regularMaterial)
+            .overlay {
+                LinearGradient(stops: [.init(color: Color(uiColor: .systemBackground).opacity(reduceTransparency ? 1 : 0), location: 0),
+                                       .init(color: Color(uiColor: .systemBackground), location: 0.84)],
+                               startPoint: .top, endPoint: .bottom)
+            }
+            .mask(alignment: .bottom) {
+                LinearGradient(stops: [.init(color: .clear, location: 0),
+                                       .init(color: .white.opacity(0.74), location: 0.55),
+                                       .init(color: .white, location: 1)],
+                               startPoint: .top, endPoint: .bottom)
+            }
+            .padding(.top, -28)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+
+    private var composerShape: RoundedRectangle { RoundedRectangle(cornerRadius: 24, style: .circular) }
+
+    @ViewBuilder
+    private var panelOverlay: some View {
+        if let composerPanel {
+            let anchor: CGFloat = composerPanel == .effort ? 10 : composerPanel == .attachments ? 63 : 72
+            composerPopover(composerPanel)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, composerExpanded ? 12 : 20)
+                .padding(.bottom, anchor)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                .transition(.opacity)
+        }
+    }
+
+    private var addButton: some View {
+        Button { showPanel(.attachments) } label: {
+            Image("OpenAIPlusComposer").resizable().scaledToFit()
+                .frame(width: 24, height: 24).frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+                .accessibilityLabel("添加")
+        }
+            .buttonStyle(.plain)
+            .disabled(!pendingID.isEmpty || !canSend || submitting)
+    }
+
+    private var microphoneButton: some View {
+        Button {
+            if dictation.listening { dictation.stop(); return }
+            let original = draft
+            Task {
+                await dictation.start { transcript in
+                    draft = original.isEmpty ? transcript : original + " " + transcript
+                } onError: { message in error = message }
+            }
+        } label: {
+            chatIcon(dictation.listening ? "OpenAIStop" : "FarlinkMicrophone", label: dictation.listening ? "停止听写" : "听写",
+                     size: dictation.listening ? 26 : 36)
+        }
+        .buttonStyle(.plain)
+        .disabled(!pendingID.isEmpty || !canSend)
+    }
+
+    @ViewBuilder
+    private var attachmentStrip: some View {
+        if !draftAttachments.isEmpty {
+            ScrollView(.horizontal) {
+                HStack(spacing: 8) {
+                    ForEach(draftAttachments) { item in
+                        Group {
+                            if let bytes = item.thumbnail, let image = UIImage(data: bytes) {
+                                ChatThumbnailButton(name: "预览 " + item.name, open: { frame in
+                                    openDraftGallery(item.id, origin: frame, thumbnail: image)
+                                }) {
+                                    Image(uiImage: image).resizable().scaledToFill()
+                                        .frame(width: 108, height: 108)
+                                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                                }
+                            } else {
+                                VStack(spacing: 4) {
+                                    Image("OpenAIFile").resizable().scaledToFit().frame(width: 20, height: 20)
+                                    Text(item.name).font(.caption2).lineLimit(2)
+                                }
+                                .frame(width: 84, height: 108)
+                                .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+                            }
+                        }
+                        .overlay(alignment: .topTrailing) {
+                            Button { Task { await removeAttachment(item) } } label: {
+                                Image("OpenAIX").resizable().scaledToFit().frame(width: 12, height: 12)
+                                    .foregroundStyle(.white).frame(width: 22, height: 22)
+                                    .background(.black, in: Circle()).padding(6)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("移除 " + item.name)
+                            .disabled(!pendingID.isEmpty || submitting)
+                        }
+                    }
+                }
+                .padding(.leading, 8)
+            }
+            .scrollIndicators(.hidden)
+        }
+        if let thumb = UIImage(data: draftJPEG) {
+            HStack(spacing: 6) {
+                ChatThumbnailButton(name: "预览待发送照片", open: { frame in
+                    openDraftGallery("legacy-draft", origin: frame, thumbnail: thumb)
+                }) {
+                    Image(uiImage: thumb).resizable().scaledToFill().frame(width: 108, height: 108)
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                }
+                Button { draftJPEG = Data() } label: { chatIcon("OpenAIX", label: "移除照片") }
+            }
+            .buttonStyle(.plain)
+            .disabled(!pendingID.isEmpty)
+        }
+        if let skill = options?.skills.first(where: { $0.id == skillID }) {
+            HStack {
+                Label(skill.name, image: "OpenAIPlugin").font(.footnote).lineLimit(1)
+                Button { skillID = "" } label: { chatIcon("OpenAIX", label: "移除插件") }
+            }
+            .buttonStyle(.plain)
+            .disabled(!pendingID.isEmpty)
+        }
+    }
+
+    private func closeComposer() {
+        showPanel(nil)
+        composerFocused = false
+    }
+
+    private func showPanel(_ panel: ChatComposerPanel?) {
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
+            composerPanel = composerPanel == panel ? nil : panel
+        }
+    }
+
+    @ViewBuilder
+    private func composerPopover(_ panel: ChatComposerPanel) -> some View {
+        Group {
+            switch panel {
+            case .attachments:
+                VStack(alignment: .leading, spacing: 2) {
+                    attachmentAction("相机", icon: "OpenAICamera") {
+                        guard UIImagePickerController.isSourceTypeAvailable(.camera) else {
+                            error = "此设备的相机暂不可用。"; showPanel(nil); return
+                        }
+                        openPicker { camera = true }
+                    }
+                    attachmentAction("照片", icon: "OpenAIImageSquare") { openPicker { photoPicker = true } }
+                    attachmentAction("文件", icon: "OpenAIPaperclipAttach") { openPicker { filePicker = true } }
+                    attachmentAction("插件", icon: "OpenAIPlugin") { showPanel(.plugins) }
+                    if (running || externalRunning), hasDraft, pendingID.isEmpty {
+                        attachmentAction("完成后发送", icon: "OpenAIArrowUp") {
+                            showPanel(nil)
+                            Task { await submit(queued: true) }
+                        }
+                    }
+                }
+                .frame(width: 254)
+            case .effort:
+                VStack(spacing: 13) {
+                    Button {
+                        resumeEffort = true
+                        openPicker { configuration = true }
+                    } label: {
+                        ZStack(alignment: .leading) {
+                            Image("OpenAIBolt").resizable().scaledToFit().frame(width: 24, height: 24).foregroundStyle(.secondary)
+                            HStack(spacing: 7) {
+                                Text(selectedModel?.name ?? "模型配置").font(.system(size: 24, weight: .semibold))
+                                if let level = selectedModel?.defaultEffort {
+                                    Text(ChatComposerOptions.effortLabel(effort.isEmpty ? level : effort)).foregroundStyle(.secondary)
+                                }
+                                Image("OpenAIChevronRight").resizable().scaledToFit().frame(width: 15, height: 15)
+                            }.frame(maxWidth: .infinity)
+                        }.frame(minHeight: 44).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(selectedModel == nil)
+                    if let selectedModel, selectedModel.efforts.count > 1 {
+                        ChatEffortControl(model: selectedModel, effort: $effort)
+                    } else if optionsLoading {
+                        ProgressView()
+                    } else if optionsError {
+                        Button("重新加载模型") { Task { await loadOptions() } }
+                    }
+                }
+                .padding(.horizontal, 7)
+                .frame(maxWidth: .infinity)
+            case .plugins:
+                ChatPluginPicker(skills: options?.skills ?? [], loading: optionsLoading, failed: optionsError) { skill in
+                    skillID = skill.id
+                    showPanel(nil)
+                    composerFocused = true
+                }
+                .frame(maxWidth: .infinity)
+            }
+        }
+        .padding(12)
+        .background {
+            if panel == .effort {
+                ZStack {
+                    Rectangle().fill(.regularMaterial)
+                    Rectangle().fill(Color(uiColor: .systemBackground).opacity(0.76))
+                }
+                    .padding(.horizontal, -48)
+                    .padding(.vertical, -60)
+                    .mask {
+                        RoundedRectangle(cornerRadius: 54)
+                            .padding(-16)
+                            .blur(radius: 39)
+                    }
+                    .allowsHitTesting(false)
+            } else {
+                RoundedRectangle(cornerRadius: panel == .attachments ? 36 : 24, style: .circular)
+                    .fill(Color(uiColor: .systemBackground).opacity(0.83))
+                    .glassEffect(.regular, in: RoundedRectangle(cornerRadius: panel == .attachments ? 36 : 24, style: .circular))
+            }
+        }
+        .padding(.leading, 2)
+        .accessibilityAction(.escape) { showPanel(nil) }
+    }
+
+    private func attachmentAction(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(icon).resizable().scaledToFit().frame(width: 25, height: 25)
+                    .frame(width: 48, height: 48)
+                    .background(.primary.opacity(0.055), in: Circle())
+                Text(title).font(.system(size: 22))
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 8)
+            .frame(minHeight: 67)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func openPicker(_ action: () -> Void) {
+        resumeEditing = composerFocused || composerPanel == .plugins
+        composerFocused = false
+        showPanel(nil)
+        action()
+    }
+
+    private func restoreComposerFocus() {
+        if resumeEditing { composerFocused = true }
+        resumeEditing = false
+    }
+
+    @ViewBuilder
+    private var composerAction: some View {
+        if activeTurnId != nil && !hasDraft && pendingID.isEmpty {
+            Button { Task { await interrupt() } } label: {
+                RoundedRectangle(cornerRadius: 2)
+                    .fill(.white)
+                    .frame(width: 11, height: 11)
+                    .frame(width: 38, height: 38)
+                    .background(FarlinkTheme.action, in: Circle())
+                    .frame(width: 44, height: 44)
+            }
+            .buttonStyle(.plain)
+            .disabled(stopping)
+            .accessibilityLabel("停止执行")
+        } else if hasDraft || !pendingID.isEmpty {
+            Button { Task { if pendingID.isEmpty { await submit() } else { await checkDelivery() } } } label: {
+                Image(pendingID.isEmpty ? "OpenAIArrowUp" : "OpenAIArrowRotateCw")
+                    .resizable().scaledToFit().frame(width: 25, height: 25)
+                    .frame(width: 38, height: 38)
+                    .foregroundStyle(.white)
+                    .background(FarlinkTheme.action, in: Circle())
+                    .frame(width: 44, height: 44)
+            }
+            .buttonStyle(.plain)
+            .disabled(submitting || checkingDelivery || (pendingID.isEmpty &&
+                (!canSend || !hasDraft || ((running || externalRunning) && activeTurnId == nil))))
+            .accessibilityLabel(pendingID.isEmpty ? "发送消息" : "核对发送")
+            .contextMenu {
+                if (running || externalRunning), hasDraft, pendingID.isEmpty {
+                    Button("完成后发送", systemImage: "clock") { Task { await submit(queued: true) } }
+                }
+            }
+        }
+    }
+
+    private func userBubble(_ text: String, images: [ChatImageReference] = [], attachments: [ChatFileReference] = []) -> some View {
+        let visibleText = text.replacingOccurrences(of: "[ \\t\\r\\n]+$", with: "", options: .regularExpression)
+        return VStack(alignment: .trailing, spacing: 8) {
+            if !images.isEmpty {
+                ScrollView(.horizontal) {
+                    HStack(spacing: 6) { imageButtons(images, thumbnailSide: 102) }
+                }
+                .defaultScrollAnchor(.trailing, for: .alignment)
+                .scrollIndicators(.hidden)
+            }
+            if !visibleText.isEmpty || !attachments.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(attachments) { file in
+                        Button { Task { await openFile(file) } } label: {
+                            Label(file.name, image: "OpenAIFile").lineLimit(1).font(.footnote)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    if !visibleText.isEmpty { ChatUserText(text: visibleText) }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .foregroundStyle(colorScheme == .dark ? Color.white.opacity(0.94) : FarlinkTheme.action)
+                .background(FarlinkTheme.action.opacity(colorScheme == .dark ? 0.42 : 0.14),
+                            in: RoundedRectangle(cornerRadius: 22, style: .circular))
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .padding(.leading, 32)
+    }
+
+    private func replyText(_ text: String) -> some View {
+        ChatMarkdown(text: text, files: files) { file in Task { await openFile(file) } }
+    }
+
+    @ViewBuilder
+    private func turnContent(_ turn: ChatTurn, active: Bool) -> some View {
+        let first = turn.rows.first?.kind == "user" ? turn.rows.first : nil
+        let assistant = turn.rows.last { $0.kind == "assistant" }
+        let final = !active && assistant?.phase != "commentary" ? assistant : nil
+        let steps = turn.rows.filter { $0.id != first?.id && $0.id != final?.id && $0.activityType != "fileChange" }
+        let changedFiles = Array(Set(turn.rows.filter { $0.activityType == "fileChange" && $0.status != "failed" }
+            .flatMap { $0.files ?? [] })).sorted()
+        let changes = combinedChanges(turn.rows)
+        if let first { timelineEntry(first) }
+        if !steps.isEmpty || active || turn.rows.last?.turnDurationMs != nil {
+            let duration = turn.rows.last?.turnDurationMs
+            let started = active ? turn.rows.last?.turnStartedAt : nil
+            let title = active ? "已处理" : "用时 " + (duration.map(chatElapsed) ?? "未记录")
+            ChatDisclosure(title: title, icon: nil, initiallyExpanded: active || captureExpanded, liveStart: started) {
+                VStack(alignment: .leading, spacing: 12) {
+                    ForEach(ChatTurn.batches(steps)) { batch in
+                        if batch.rows.first?.kind == "activity" {
+                            ChatDisclosure(title: batchTitle(batch.rows), icon: batchIcon(batch.rows), initiallyExpanded: captureExpanded) {
+                                VStack(alignment: .leading, spacing: 5) {
+                                    ForEach(batch.rows) { activityEntry($0) }
+                                }
+                            }
+                        } else if let row = batch.rows.first {
+                            timelineEntry(row)
+                        }
+                    }
+                }
+            }
+        }
+        if let final {
+            timelineEntry(final)
+            if let text = final.text, !text.isEmpty {
+                HStack(spacing: 0) {
+                    Button { UIPasteboard.general.string = text } label: {
+                        chatIcon("OpenAICopy", label: "复制")
+                    }
+                    Menu {
+                        Button {
+                            if speech.isSpeaking { speech.stopSpeaking(at: .immediate) }
+                            else {
+                                let utterance = AVSpeechUtterance(string: text)
+                                utterance.prefersAssistiveTechnologySettings = true
+                                speech.speak(utterance)
+                            }
+                        } label: { Label("朗读或停止朗读", image: "OpenAISpeak") }
+                        ShareLink(item: text) { Label("共享", image: "OpenAIShare") }
+                        if openSession != nil, turn.rows.last?.turnStatus == "completed" {
+                            Button { queueTurnAction(.fork, turnID: turn.id) } label: {
+                                Label("分支到新聊天", systemImage: "arrow.triangle.branch")
+                            }
+                        }
+                    } label: { chatIcon("OpenAIDotsHorizontal", label: "更多消息操作") }
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+            }
+        }
+        if !active, turn.rows.last?.turnStatus == "completed", !changes.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Image(systemName: "pencil").font(.system(size: 19, weight: .medium))
+                        .foregroundStyle(.secondary).accessibilityHidden(true)
+                    Text(changes.count == 1 ? "已编辑 " + changes[0].path : "已编辑 \(changes.count) 个文件")
+                        .font(.system(size: 17, weight: .semibold)).lineLimit(1)
+                    Spacer(minLength: 8)
+                    ChatChangeCounts(added: changes.reduce(0) { $0 + $1.added }, removed: changes.reduce(0) { $0 + $1.removed })
+                }
+                HStack(spacing: 12) {
+                    if turn.id == timeline.last?.turnId, canSend, !running, !externalRunning {
+                        Button { queueTurnAction(.undo, turnID: turn.id) } label: {
+                            Label(undoneTurns.contains(turn.id) ? "已撤销" : "撤销", systemImage: "arrow.uturn.backward")
+                                .font(.system(size: 15))
+                                .frame(minHeight: 36)
+                        }
+                        .disabled(undoneTurns.contains(turn.id))
+                    }
+                    Button { fileReview = .init(id: turn.id, changes: changes) } label: {
+                        HStack(spacing: 8) {
+                            Text("查看变更")
+                            Image(systemName: "arrow.up.right").font(.system(size: 13, weight: .medium))
+                        }
+                        .font(.system(size: 15))
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: 36)
+                        .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(.primary.opacity(0.10)) }
+                    }
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.primary)
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color(uiColor: .systemBackground), in: RoundedRectangle(cornerRadius: 22))
+            .overlay { RoundedRectangle(cornerRadius: 22).strokeBorder(.primary.opacity(0.10)) }
+        } else if !active, turn.rows.last?.turnStatus == "completed", !changedFiles.isEmpty {
+            ChatDisclosure(title: "文件变更 · \(changedFiles.count) 个文件", icon: "OpenAIFile", initiallyExpanded: false) {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(changedFiles, id: \.self) { chatActivityLabel($0, icon: "OpenAIFile") }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .overlay { RoundedRectangle(cornerRadius: 22).strokeBorder(.primary.opacity(0.10)) }
+        }
+    }
+
+    private func combinedChanges(_ rows: [ChatTimelineRow]) -> [ChatFileChange] {
+        var changes: [String: ChatFileChange] = [:]
+        for change in rows.flatMap({ $0.changes ?? [] }) {
+            guard var previous = changes[change.id] else { changes[change.id] = change; continue }
+            previous.added += change.added
+            previous.removed += change.removed
+            let patches = [previous.diff, change.diff].filter { !$0.isEmpty }.joined(separator: "\n")
+            previous.diff = String(patches.prefix(16_384))
+            previous.truncated = previous.truncated || change.truncated || patches.count > 16_384
+            changes[change.id] = previous
+        }
+        return changes.values.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
+    }
+
+    private func queueTurnAction(_ kind: ChatTurnAction.Kind, turnID: String) {
+        if let pending = try? JSONDecoder().decode(ChatTurnAction.self, from: pendingTurnAction) {
+            turnAction = pending
+        } else {
+            turnAction = .init(id: UUID().uuidString.lowercased(), turnID: turnID, kind: kind)
+        }
+    }
+
+    private var captureExpanded: Bool {
+        #if CHAT_CAPTURE
+        ProcessInfo.processInfo.environment["FARLINK_CHAT_CAPTURE"] == "activity-expanded"
+        #else
+        false
+        #endif
+    }
+
+    private func batchTitle(_ rows: [ChatTimelineRow]) -> String {
+        let kinds = Set(rows.compactMap(\.activityType))
+        var labels: [String] = []
+        if rows.contains(where: { $0.readNames?.isEmpty == false }) { labels.append("已读取文件") }
+        if kinds.contains("commandExecution"), rows.contains(where: { $0.activityType == "commandExecution" && $0.readNames?.isEmpty != false }) {
+            labels.append("运行了命令")
+        }
+        for (kind, label) in [("imageView", "查看了图片"), ("webSearch", "搜索了网页"), ("mcpToolCall", "调用 MCP 工具"),
+                              ("dynamicToolCall", "调用工具"), ("imageGeneration", "生成图像"), ("plan", "更新计划")] where kinds.contains(kind) {
+            labels.append(label)
+        }
+        return labels.isEmpty ? rows.last?.title ?? "执行记录" : labels.joined(separator: "、")
+    }
+
+    private func batchIcon(_ rows: [ChatTimelineRow]) -> String {
+        if rows.contains(where: { $0.readNames?.isEmpty == false }) { return "OpenAIFile" }
+        let icons = Set(rows.map(activityIcon))
+        return icons.count == 1 ? icons.first ?? "OpenAICode" : "OpenAICode"
+    }
+
+    private func activityIcon(_ row: ChatTimelineRow) -> String {
+        switch row.activityType {
+        case "commandExecution": "OpenAITerminal"
+        case "imageView", "imageGeneration": "OpenAIImageSquare"
+        case "fileChange": "OpenAIFile"
+        case "webSearch": "OpenAISearch"
+        default: "OpenAICode"
+        }
+    }
+
+    @ViewBuilder
+    private func activityEntry(_ row: ChatTimelineRow) -> some View {
+        if let reads = row.readNames, !reads.isEmpty {
+            chatActivityLabel("已读取 " + reads.joined(separator: "、"), icon: "OpenAIFile")
+        } else if row.activityType == "commandExecution", let command = row.command, !command.isEmpty {
+            let elapsed = row.durationMs.flatMap { $0 >= 1000 ? chatElapsed($0) : nil }
+            let running = ["running", "inProgress"].contains(row.status ?? "")
+            let prefix = running ? "正在运行" : elapsed.map { "已在 \($0) 内运行" } ?? "已运行"
+            let suffix = row.exitCode.flatMap { $0 == 0 ? nil : "（退出码 \($0)）" } ?? ""
+            ChatDisclosure(title: "\(prefix) \(command.split(separator: "\n").first ?? "")\(suffix)",
+                           icon: activityIcon(row), initiallyExpanded: captureExpanded) { activityDetails(row) }
+        } else if !row.images.isEmpty {
+            chatActivityLabel(row.title ?? "查看图片", icon: "OpenAIImageSquare")
+            imageButtons(row.images)
+        } else if let detail = row.detail, !detail.isEmpty {
+            ChatDisclosure(title: row.title ?? "执行记录", icon: activityIcon(row), initiallyExpanded: false) {
+                activityDetails(row)
+            }
+        } else {
+            chatActivityLabel(row.title ?? "执行记录", icon: activityIcon(row))
+        }
+    }
+
+    private func chatIcon(_ name: String, label: String, size: CGFloat = 20) -> some View {
+        Image(name).resizable().scaledToFit().frame(width: size, height: size)
+            .frame(width: size == 20 ? 30 : 44, height: size == 20 ? 32 : 44)
+            .accessibilityLabel(label)
+    }
+
+    @ViewBuilder
+    private func timelineEntry(_ row: ChatTimelineRow) -> some View {
+        if row.kind == "user" {
+            userBubble(row.text ?? "", images: row.images, attachments: row.attachments ?? [])
+        } else {
+            let base = row.text ?? ""
+            let live = liveText.first { $0.id == row.id && $0.turnId == row.turnId }?.text
+            let text = row.turnStatus == "inProgress" && live?.hasPrefix(base) == true ? live ?? base : base
+            if !text.isEmpty { replyText(text) }
+            imageButtons(row.images)
+        }
+    }
+
+    private func activityDetails(_ row: ChatTimelineRow) -> some View {
+        let savedOutput = row.output ?? ""
+        let streamed = liveOutputs.first { $0.id == row.id && $0.turnId == row.turnId }?.text
+        let output = streamed.flatMap { text in
+            savedOutput.isEmpty || (text.count > savedOutput.count && text.contains(savedOutput)) ? text : nil
+        } ?? savedOutput
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(row.title ?? "执行记录").font(.footnote.weight(.semibold))
+            if let command = row.command, !command.isEmpty {
+                Text(command).font(.system(.footnote, design: .monospaced)).textSelection(.enabled)
+            }
+            if !output.isEmpty {
+                ScrollView {
+                    Text(output).font(.system(.caption, design: .monospaced))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 180)
+            }
+            ForEach(Array((row.files ?? []).enumerated()), id: \.offset) { _, file in
+                Label(file, image: "OpenAIFile").font(.footnote)
+            }
+            if let detail = row.detail, !detail.isEmpty { Text(detail).font(.footnote) }
+            imageButtons(row.images)
+            if row.images.isEmpty && (row.command ?? "").isEmpty && output.isEmpty &&
+                (row.detail ?? "").isEmpty && (row.files ?? []).isEmpty {
+                Text(row.title == "查看图片" || row.title == "生成图片" ? "此记录没有可预览的本地图片。" : "没有更多详情。")
+                    .font(.footnote)
+            }
+        }
+        .padding(.vertical, 5)
+        .foregroundStyle(.secondary)
+    }
+
+    @ViewBuilder
+    private func imageButtons(_ images: [ChatImageReference], thumbnailSide: CGFloat? = nil) -> some View {
+        ForEach(images) { image in
+            ChatInlineImage(reference: image, thumbnailSide: thumbnailSide, open: { origin, thumbnail in
+                openGallery(at: image, including: images, origin: origin, thumbnail: thumbnail, cropped: thumbnailSide != nil)
+            }) {
+                let key = device + ":" + session.id + ":" + image.id
+                if let cached = imageCache[key] { return cached }
+                #if CHAT_CAPTURE
+                if image.id == "fixture-missing" { throw AuthFailure.rejected(code: "CHAT_IMAGE_UNAVAILABLE") }
+                #endif
+                let bytes = try await imageBytes(image.id)
+                try Task.checkCancellation()
+                guard let thumbnail = ChatThumbnailCache.thumbnail(bytes) else { throw AuthFailure.unexpected }
+                imageCache[key] = thumbnail
+                return thumbnail
+            }
+        }
+    }
+
+    private func openDraftGallery(_ id: String, origin: CGRect = .zero, thumbnail: UIImage? = nil) {
+        var images = draftAttachments.compactMap { item in
+            item.thumbnail == nil ? nil : ChatImageReference(id: item.id, name: item.name)
+        }
+        if !draftJPEG.isEmpty { images.append(.init(id: "legacy-draft", name: "照片")) }
+        guard images.contains(where: { $0.id == id }) else { return }
+        restoreGalleryFocus = composerFocused
+        composerFocused = false
+        setGallery(.init(id: id, images: images, isDraft: true, origin: origin, thumbnail: thumbnail, cropped: true))
+    }
+
+    private func openGallery(at image: ChatImageReference, including images: [ChatImageReference],
+                             origin: CGRect, thumbnail: UIImage, cropped: Bool) {
+        var seen = Set<String>()
+        let available = (timeline.flatMap(\.images) + images).filter { seen.insert($0.id).inserted }
+        setGallery(.init(id: image.id, images: available, origin: origin, thumbnail: thumbnail, cropped: cropped))
+    }
+
+    private func setGallery(_ selection: ChatGallerySelection?) {
+        var transaction = Transaction(animation: nil)
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { gallery = selection }
+    }
+
+    private static func isAtBottom(_ geometry: ScrollGeometry) -> Bool {
+        geometry.visibleRect.maxY >= geometry.contentSize.height - 2
+    }
+
+    private func jumpToBottom() {
+        followingLatest = true
+        userScrolling = false
+        if !scrollDriver.bottom(animated: !reduceMotion, interrupting: true) {
+            position.scrollTo(edge: .bottom)
+        }
+    }
+
+    private func followNewContent() {
+        guard followingLatest, !userScrolling, !composerFocused, composerPanel == nil else { return }
+        Task { @MainActor in
+            await Task.yield()
+            guard followingLatest, !userScrolling, !composerFocused, composerPanel == nil else { return }
+            _ = scrollDriver.bottom(animated: false, interrupting: false)
+        }
+    }
+
+    private func queueEntry(_ entry: ChatQueuedEntry) -> some View {
+        VStack(alignment: .trailing, spacing: 6) {
+            userBubble(entry.text.isEmpty ? "\(entry.attachmentCount) 个附件" : entry.text)
+            HStack(spacing: 9) {
+                if !entry.text.isEmpty, entry.attachmentCount > 0 { Text("\(entry.attachmentCount) 个附件") }
+                switch entry.state {
+                case "queued": Text("排队中")
+                case "not_sent": Text("未发送")
+                case "uncertain": Text("送达待确认")
+                default: Text("正在提交")
+                }
+                if entry.state == "queued" || entry.state == "not_sent" {
+                    Button("移出队列") { selectedQueueEntry = entry }.disabled(cancellingQueueID != nil)
+                } else if entry.state == "uncertain" {
+                    Button("核对") { Task { await checkQueued(entry) } }
+                }
+            }
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+
+    private var runError: String? {
+        switch run?.status {
+        case "uncertain": "暂时无法确认消息是否送达。请先核对会话记录。"
+        case "failed": "这次执行失败。请检查电脑上的 Codex 登录与运行状态。"
+        case "interrupted": "已停止执行。"
+        default: nil
+        }
+    }
+    private func restoreChatCache() async {}
+    private func migrateLegacyPhoto() async {}
+    private func watchLive() async {}
+    private func load(restoreCatalog: Bool) async { await prepareCapture("compact") }
+    private func loadOptions() async {}
+    private func loadOlder(recover: Bool = true) async {
+        historyCursor = nil
+    }
+    private func refreshRequestStatus(_ id: String) async { pendingChatRequest = "" }
+    private func checkDelivery() async { pendingID = ""; pendingTurnID = "" }
+    private func stageImageData(_ bytes: Data) async {
+        if let image = UIImage(data: bytes) { await stageImage(image) }
+    }
+    private func stageImage(_ image: UIImage) async {
+        guard let data = image.jpegData(compressionQuality: 0.75) else { return }
+        let item = ChatAttachmentDraft(id: UUID().uuidString, name: "演示图片.jpg", thumbnail: data)
+        attachmentMetadata = (try? JSONEncoder().encode(draftAttachments + [item])) ?? Data()
+        if let cacheScope { await ChatDiskCache.shared.write(data, key: item.key, in: cacheScope) }
+    }
+    private func stageFile(_ url: URL) async {
+        let item = ChatAttachmentDraft(id: UUID().uuidString, name: url.lastPathComponent, thumbnail: nil)
+        attachmentMetadata = (try? JSONEncoder().encode(draftAttachments + [item])) ?? Data()
+    }
+    private func removeAttachment(_ item: ChatAttachmentDraft) async {
+        attachmentMetadata = (try? JSONEncoder().encode(draftAttachments.filter { $0.id != item.id })) ?? Data()
+    }
+    private func openFile(_ file: ChatFileReference) async { error = "这是演示文件。" }
+    private func imageBytes(_ image: String) async throws -> Data {
+        guard image != "fixture-missing", let data = UIImage(named: "FarlinkMark")?.pngData() else {
+            throw AuthFailure.rejected(code: "CHAT_IMAGE_UNAVAILABLE")
+        }
+        return data
+    }
+    private func prepareTurnAction(_ action: ChatTurnAction) async throws -> ChatActionResponse {
+        .init(state: nil, revision: "fixture", session: nil, errorCode: nil)
+    }
+    private func performTurnAction(_ action: ChatTurnAction, revision: String?, check: Bool) async throws -> ChatActionResponse {
+        if action.kind == .undo { undoneTurns.insert(action.turnID) }
+        return .init(state: "completed", revision: revision, session: nil, errorCode: nil)
+    }
+    private func cancelQueued(_ entry: ChatQueuedEntry) async { queueEntries.removeAll { $0.id == entry.id } }
+    private func checkQueued(_ entry: ChatQueuedEntry) async { await cancelQueued(entry) }
+    private func respond(to item: ChatRequest, decision: String? = nil, answers: [String: String]? = nil,
+                         form: [String: ChatMCPValue]? = nil) async {
+        chatRequests.removeAll { $0.id == item.id }
+        inspectedRequest = nil
+    }
+    private func submit(queued: Bool = false) async {
+        guard hasDraft else { return }
+        acceptedText = draft
+        acceptedAttachments = draftAttachments
+        draft = ""
+        draftJPEG = Data()
+        attachmentMetadata = Data()
+        closeComposer()
+        jumpToBottom()
+    }
+    private func interrupt() async { run = nil; externalRunning = false; externalTurnId = nil }
+
+}
