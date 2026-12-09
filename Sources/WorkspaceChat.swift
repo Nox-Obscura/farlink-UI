@@ -49,9 +49,7 @@ private struct ChatGallerySelection: Identifiable {
     let id: String
     let images: [ChatImageReference]
     var isDraft = false
-    var origin: CGRect = .zero
     var thumbnail: UIImage?
-    var cropped = false
 }
 
 struct ChatFileChange: Codable, Equatable, Identifiable, Sendable {
@@ -307,43 +305,39 @@ private struct ChatChangesSheet: View {
 
     var body: some View {
         NavigationStack {
-            List(changes) { change in
-                NavigationLink {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 10) {
-                            if let moved = change.movePath { Text("移至 " + moved).foregroundStyle(.secondary) }
-                            if change.truncated { Label("仅显示部分差异", systemImage: "info.circle").foregroundStyle(.secondary) }
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 14) {
+                    ForEach(changes) { change in
+                        VStack(alignment: .leading, spacing: 0) {
+                            HStack {
+                                Image("OpenAIFile").resizable().scaledToFit().frame(width: 17, height: 17)
+                                    .foregroundStyle(.secondary)
+                                Text(change.path).font(.subheadline).lineLimit(2)
+                                Spacer(minLength: 6)
+                                ChatChangeCounts(added: change.added, removed: change.removed)
+                            }
+                            .padding(12)
+                            Divider()
+                            if let moved = change.movePath {
+                                Text("移至 " + moved).font(.footnote).foregroundStyle(.secondary).padding(10)
+                            }
+                            if change.truncated {
+                                Label("仅显示部分差异", image: "OpenAIInfoCircle")
+                                    .font(.footnote).foregroundStyle(.secondary).padding(10)
+                            }
                             if change.diff.isEmpty {
-                                Text("这次变更没有可显示的差异正文。").foregroundStyle(.secondary)
+                                Text("这次变更没有可显示的差异正文。").foregroundStyle(.secondary).padding(10)
                             } else {
-                                ScrollView(.horizontal) {
-                                    let lines = change.diff.split(separator: "\n", omittingEmptySubsequences: false)
-                                    LazyVStack(alignment: .leading, spacing: 2) {
-                                        ForEach(lines.indices, id: \.self) { index in
-                                            let line = lines[index]
-                                            Text(line.isEmpty ? " " : String(line))
-                                                .foregroundStyle(line.hasPrefix("+") ? Color.green : line.hasPrefix("-") ? Color.red : Color.primary)
-                                                .fixedSize(horizontal: true, vertical: false)
-                                        }
-                                    }
-                                    .font(.system(.footnote, design: .monospaced))
-                                    .textSelection(.enabled)
-                                }
+                                ChatDiffLines(patch: change.diff)
                             }
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(16)
-                    }
-                    .navigationTitle(change.path)
-                    .navigationBarTitleDisplayMode(.inline)
-                } label: {
-                    HStack {
-                        Text(change.path).lineLimit(2)
-                        Spacer()
-                        ChatChangeCounts(added: change.added, removed: change.removed)
+                        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
                     }
                 }
+                .padding(12)
             }
+            .background(Color(uiColor: .systemGroupedBackground))
             .navigationTitle("文件变更")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -361,9 +355,95 @@ private struct ChatChangesSheet: View {
     }
 }
 
+private struct ChatDiffLines: View {
+    private struct Line {
+        let old: Int?
+        let new: Int?
+        let text: String
+        let mark: Character?
+
+        var tint: Color {
+            switch mark {
+            case "+": .green.opacity(0.14)
+            case "-": .red.opacity(0.13)
+            case "@": .secondary.opacity(0.09)
+            default: .clear
+            }
+        }
+    }
+
+    let patch: String
+
+    var body: some View {
+        let lines = Self.parse(patch)
+        GeometryReader { geometry in
+            ScrollView(.horizontal) {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                        HStack(spacing: 0) {
+                            number(line.old)
+                            number(line.new)
+                            Text(line.mark.map { String($0) } ?? " ").foregroundStyle(.secondary).frame(width: 18)
+                            Text(line.text.isEmpty ? " " : line.text)
+                                .foregroundStyle(line.mark == "@" ? .secondary : .primary)
+                                .fixedSize(horizontal: true, vertical: false)
+                            Spacer(minLength: 12)
+                        }
+                        .frame(minHeight: 21)
+                        .background(line.tint)
+                    }
+                }
+                .frame(minWidth: geometry.size.width)
+                .font(.system(.footnote, design: .monospaced))
+                .textSelection(.enabled)
+            }
+        }
+        .frame(height: CGFloat(lines.count) * 21)
+    }
+
+    private func number(_ value: Int?) -> some View {
+        Text(value.map { String($0) } ?? "").foregroundStyle(.secondary)
+            .monospacedDigit()
+            .frame(width: 42, alignment: .trailing).padding(.trailing, 6)
+            .accessibilityHidden(true)
+    }
+
+    private static func parse(_ patch: String) -> [Line] {
+        let hunk = /@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/
+        var old = 1
+        var new = 1
+        var inHunk = false
+        var text = patch.components(separatedBy: .newlines)
+        if text.last == "" { text.removeLast() }
+        return text.map { line in
+            if let match = line.prefixMatch(of: hunk) {
+                old = Int(match.1) ?? 1
+                new = Int(match.2) ?? 1
+                inHunk = true
+                return .init(old: nil, new: nil, text: line, mark: "@")
+            }
+            if !inHunk && ["diff ", "index ", "--- ", "+++ "].contains(where: { line.hasPrefix($0) }) ||
+                line.hasPrefix("\\ No newline") {
+                return .init(old: nil, new: nil, text: line, mark: nil)
+            }
+            if line.hasPrefix("+") {
+                defer { new += 1 }
+                return .init(old: nil, new: new, text: String(line.dropFirst()), mark: "+")
+            }
+            if line.hasPrefix("-") {
+                defer { old += 1 }
+                return .init(old: old, new: nil, text: String(line.dropFirst()), mark: "-")
+            }
+            defer { old += 1; new += 1 }
+            return .init(old: old, new: new, text: line.hasPrefix(" ") ? String(line.dropFirst()) : line, mark: nil)
+        }
+    }
+}
+
 private func chatActivityIcon(_ name: String) -> some View {
-    Image(name).resizable().scaledToFit().frame(width: 14, height: 14)
-        .frame(width: 16, height: 16)
+    Image(name).resizable().scaledToFit().frame(width: 18, height: 18)
+        .shadow(color: .secondary.opacity(0.55), radius: 0.4)
+        .frame(width: 21, height: 21)
         .accessibilityHidden(true)
 }
 
@@ -384,6 +464,7 @@ private struct ChatDisclosure<Content: View>: View {
     var liveStart: Int? = nil
     @ViewBuilder let content: () -> Content
     @Environment(\.chatLayoutChange) private var layoutChange
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var overrideExpanded: Bool?
 
     private var expanded: Bool { overrideExpanded ?? initiallyExpanded }
@@ -392,7 +473,9 @@ private struct ChatDisclosure<Content: View>: View {
         VStack(alignment: .leading, spacing: 0) {
             Button {
                 let target = !expanded
-                layoutChange { overrideExpanded = target }
+                layoutChange {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { overrideExpanded = target }
+                }
             } label: {
                 HStack(spacing: 8) {
                     if let icon { chatActivityIcon(icon) }
@@ -403,7 +486,7 @@ private struct ChatDisclosure<Content: View>: View {
                         }
                         .fixedSize(horizontal: true, vertical: false)
                     } else { Text(title).lineLimit(1) }
-                    Image("OpenAIChevronRight").resizable().scaledToFit().frame(width: 13, height: 13)
+                    Image("OpenAIChevronRight").resizable().scaledToFit().frame(width: 16, height: 16)
                         .rotationEffect(.degrees(expanded ? 90 : 0))
                     Spacer(minLength: 0)
                 }
@@ -418,6 +501,7 @@ private struct ChatDisclosure<Content: View>: View {
             if expanded {
                 content()
                     .padding(.bottom, 6)
+                    .transition(.opacity)
             }
         }
         .clipped()
@@ -453,20 +537,14 @@ private final class ChatThumbnailCache {
 
 private struct ChatThumbnailButton<Content: View>: View {
     let name: String
-    let open: (CGRect) -> Void
-    let content: () -> Content
-    @State private var frame: CGRect = .zero
-
-    init(name: String, open: @escaping (CGRect) -> Void, @ViewBuilder content: @escaping () -> Content) {
-        self.name = name
-        self.open = open
-        self.content = content
-    }
+    let id: String
+    let namespace: Namespace.ID
+    let open: () -> Void
+    @ViewBuilder let content: () -> Content
 
     var body: some View {
-        Button { open(frame) } label: {
-            content()
-                .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { frame = $0 }
+        Button(action: open) {
+            content().matchedTransitionSource(id: id, in: namespace)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(name)
@@ -476,7 +554,8 @@ private struct ChatThumbnailButton<Content: View>: View {
 private struct ChatInlineImage: View {
     let reference: ChatImageReference
     let thumbnailSide: CGFloat?
-    let open: (CGRect, UIImage) -> Void
+    let namespace: Namespace.ID
+    let open: (UIImage) -> Void
     let load: @MainActor () async throws -> UIImage
     @State private var image: UIImage?
     @State private var failure = false
@@ -485,7 +564,7 @@ private struct ChatInlineImage: View {
     var body: some View {
         Group {
             if let image {
-                ChatThumbnailButton(name: reference.name, open: { open($0, image) }) {
+                ChatThumbnailButton(name: reference.name, id: reference.id, namespace: namespace, open: { open(image) }) {
                     if let thumbnailSide {
                         Image(uiImage: image)
                             .resizable().scaledToFill()
@@ -806,91 +885,43 @@ private struct ChatWorkspaceGit: View {
 
 private struct ChatImageGallery: View {
     let selection: ChatGallerySelection
-    let close: () -> Void
     let load: @MainActor (ChatImageReference) async throws -> UIImage
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var selectedID: String
     @State private var sharedPage: (id: String, image: UIImage)?
     @State private var controlsVisible = true
-    @State private var ready = false
-    @State private var showingImage = false
-    @State private var closing = false
-    @State private var pullDistance: CGFloat = 0
-    @State private var pullAxis: Axis?
     @State private var zoomed = false
-    @State private var zoomFrame: (() -> CGRect?)?
-    @State private var transitionImage: UIImage?
-    @State private var transitionProgress: CGFloat = 0
-    @State private var transitionOffset: CGFloat = 0
-    @State private var dismissalFrame: CGRect?
 
-    init(selection: ChatGallerySelection, close: @escaping () -> Void,
-         load: @escaping @MainActor (ChatImageReference) async throws -> UIImage) {
+    init(selection: ChatGallerySelection, load: @escaping @MainActor (ChatImageReference) async throws -> UIImage) {
         self.selection = selection
-        self.close = close
         self.load = load
         _selectedID = State(initialValue: selection.id)
-        _transitionImage = State(initialValue: selection.thumbnail)
     }
-
-    private var hasOrigin: Bool { !selection.origin.isEmpty && !reduceMotion }
 
     var body: some View {
         ZStack(alignment: .top) {
-            GeometryReader { geometry in
-                let bounds = CGRect(origin: .zero, size: geometry.size)
-                ZStack(alignment: .topLeading) {
-                    Color.black.opacity(transitionProgress * max(0.25, 1 - pullDistance / 430))
-                    TabView(selection: $selectedID) {
-                        ForEach(selection.images) { reference in
-                            ChatGalleryPage(reference: reference, selected: selectedID == reference.id,
-                                initial: reference.id == selection.id ? selection.thumbnail : nil,
-                                load: { try await load(reference) },
-                                loaded: { image in
-                                    if selectedID == reference.id { sharedPage = image.map { (reference.id, $0) } }
-                                }, zoomChanged: { enlarged, frame in
-                                    if selectedID == reference.id {
-                                        zoomed = enlarged
-                                        zoomFrame = enlarged ? frame : nil
-                                    }
-                                }, toggleControls: {
-                                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) { controlsVisible.toggle() }
-                                })
-                                .tag(reference.id)
-                        }
-                    }
-                    .tabViewStyle(.page(indexDisplayMode: .never))
-                    .offset(y: pullDistance)
-                    .opacity(showingImage ? 1 : 0)
-                    .allowsHitTesting(showingImage && !closing)
-                    .accessibilityHidden(!showingImage || closing)
-                    .simultaneousGesture(pullGesture)
-                    if !showingImage, let transitionImage {
-                        let global = geometry.frame(in: .global)
-                        let origin = selection.origin.offsetBy(dx: -global.minX, dy: -global.minY)
-                        let destination = dismissalFrame?.offsetBy(dx: -global.minX, dy: -global.minY) ??
-                            fitted(transitionImage.size, in: bounds).offsetBy(dx: 0, dy: transitionOffset)
-                        let source = hasOrigin ? origin : destination
-                        let progress = transitionProgress
-                        let frame = CGRect(x: mix(source.minX, destination.minX, progress),
-                                           y: mix(source.minY, destination.minY, progress),
-                                           width: mix(source.width, destination.width, progress),
-                                           height: mix(source.height, destination.height, progress))
-                        Image(uiImage: transitionImage).resizable()
-                            .aspectRatio(contentMode: selection.cropped && hasOrigin ? .fill : .fit)
-                            .frame(width: frame.width, height: frame.height)
-                            .clipShape(RoundedRectangle(cornerRadius: hasOrigin ? 11 * (1 - progress) : 0))
-                            .position(x: frame.midX, y: frame.midY)
-                            .opacity(hasOrigin ? 1 : progress)
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
-                    }
+            Color.black.ignoresSafeArea()
+            TabView(selection: $selectedID) {
+                ForEach(selection.images) { reference in
+                    ChatGalleryPage(reference: reference, selected: selectedID == reference.id,
+                        initial: reference.id == selection.id ? selection.thumbnail : nil,
+                        load: { try await load(reference) },
+                        loaded: { image in
+                            if selectedID == reference.id { sharedPage = image.map { (reference.id, $0) } }
+                        }, zoomChanged: { enlarged in
+                            if selectedID == reference.id { zoomed = enlarged }
+                        }, toggleControls: {
+                            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) { controlsVisible.toggle() }
+                        })
+                        .tag(reference.id)
                 }
             }
+            .tabViewStyle(.page(indexDisplayMode: .never))
             .ignoresSafeArea()
-            if controlsVisible && ready && !closing {
+            if controlsVisible {
                 HStack {
-                    Button(action: dismissGallery) { controlIcon("OpenAIX") }
+                    Button { dismiss() } label: { controlIcon("OpenAIX") }
                         .accessibilityLabel("关闭预览")
                     Spacer()
                     if let sharedPage, sharedPage.id == selectedID,
@@ -900,77 +931,23 @@ private struct ChatImageGallery: View {
                             .accessibilityLabel("共享图片")
                     }
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.glass)
+                .buttonBorderShape(.circle)
+                .tint(.white)
                 .padding(.horizontal, 16)
                 .padding(.top, 6)
                 .transition(.opacity)
             }
         }
         .preferredColorScheme(.dark)
-        .accessibilityAction(.escape) { dismissGallery() }
-        .onChange(of: selectedID) { _, _ in zoomed = false; zoomFrame = nil }
-        .task {
-            await Task.yield()
-            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.28)) {
-                transitionProgress = 1
-            } completion: {
-                guard !closing else { return }
-                showingImage = true
-                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) { ready = true }
-            }
-        }
-    }
-
-    private var pullGesture: some Gesture {
-        DragGesture(minimumDistance: 10)
-            .onChanged { value in
-                guard !zoomed, !closing else { return }
-                if pullAxis == nil {
-                    pullAxis = value.translation.height > abs(value.translation.width) * 1.2 ? .vertical : .horizontal
-                }
-                if pullAxis == .vertical { pullDistance = max(0, value.translation.height) }
-            }
-            .onEnded { value in
-                let wasPulling = pullAxis == .vertical
-                pullAxis = nil
-                guard wasPulling, !closing else { return }
-                if pullDistance > 85 || (pullDistance > 35 && value.predictedEndTranslation.height > 155) {
-                    dismissGallery()
-                } else {
-                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { pullDistance = 0 }
-                }
-            }
-    }
-
-    private func dismissGallery() {
-        guard !closing else { return }
-        closing = true
-        if let image = sharedPage, image.id == selectedID { transitionImage = image.image }
-        transitionOffset = pullDistance
-        dismissalFrame = zoomFrame?()
-        showingImage = false
-        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.23)) {
-            transitionProgress = 0
-        } completion: { close() }
+        .interactiveDismissDisabled(zoomed)
+        .accessibilityAction(.escape) { dismiss() }
+        .onChange(of: selectedID) { _, _ in zoomed = false }
     }
 
     private func controlIcon(_ name: String) -> some View {
         Image(name).resizable().scaledToFit().frame(width: 22, height: 22)
-            .foregroundStyle(.white)
-            .frame(width: 44, height: 44)
-            .background(.white.opacity(0.14), in: Circle())
-            .contentShape(Circle())
-    }
-
-    private func fitted(_ size: CGSize, in bounds: CGRect) -> CGRect {
-        guard size.width > 0, size.height > 0 else { return bounds }
-        let scale = min(bounds.width / size.width, bounds.height / size.height)
-        let width = scale * size.width, height = scale * size.height
-        return CGRect(x: bounds.midX - width / 2, y: bounds.midY - height / 2, width: width, height: height)
-    }
-
-    private func mix(_ start: CGFloat, _ end: CGFloat, _ progress: CGFloat) -> CGFloat {
-        start + (end - start) * progress
+            .foregroundStyle(.white).frame(width: 34, height: 34)
     }
 }
 
@@ -980,7 +957,7 @@ private struct ChatGalleryPage: View {
     let initial: UIImage?
     let load: @MainActor () async throws -> UIImage
     let loaded: (UIImage?) -> Void
-    let zoomChanged: (Bool, @escaping () -> CGRect?) -> Void
+    let zoomChanged: (Bool) -> Void
     let toggleControls: () -> Void
     @State private var image: UIImage?
     @State private var failure: String?
@@ -1022,7 +999,7 @@ private struct ChatGalleryZoom: UIViewRepresentable {
     let image: UIImage
     let label: String
     let selected: Bool
-    let onZoom: (Bool, @escaping () -> CGRect?) -> Void
+    let onZoom: (Bool) -> Void
     let onTap: () -> Void
 
     func makeUIView(context: Context) -> ZoomScrollView { ZoomScrollView() }
@@ -1040,7 +1017,7 @@ private struct ChatGalleryZoom: UIViewRepresentable {
 
     final class ZoomScrollView: UIScrollView, UIScrollViewDelegate {
         let picture = UIImageView()
-        var onZoom: ((Bool, @escaping () -> CGRect?) -> Void)?
+        var onZoom: ((Bool) -> Void)?
         var onTap: (() -> Void)?
         private var fittedViewport: CGSize = .zero
         private var imageRatio: CGFloat = 0
@@ -1093,10 +1070,7 @@ private struct ChatGalleryZoom: UIViewRepresentable {
             if enlarged != wasZoomed {
                 wasZoomed = enlarged
                 panGestureRecognizer.isEnabled = enlarged
-                onZoom?(enlarged, { [weak self] in
-                    guard let self else { return nil }
-                    return picture.convert(picture.bounds, to: nil)
-                })
+                onZoom?(enlarged)
             }
         }
 
@@ -1172,6 +1146,7 @@ struct WorkspaceChat: View {
     @State private var error: String?
     @State private var atBottom = true
     @State private var followingLatest = true
+    @State private var initialScrollPending = true
     @State private var userScrolling = false
     @State private var imagePageCursors: [String: String] = [:]
     @State private var position = ScrollPosition(idType: String.self)
@@ -1183,6 +1158,7 @@ struct WorkspaceChat: View {
     @State private var showingWorkspace = false
     @State private var confirmingReset = false
     @State private var gallery: ChatGallerySelection?
+    @Namespace private var galleryTransition
     @State private var restoreGalleryFocus = false
     @State private var composerHeight: CGFloat = 56
     @State private var viewportWidth: CGFloat = 0
@@ -1239,6 +1215,11 @@ struct WorkspaceChat: View {
     private var running: Bool { run?.status == "running" }
 
     private var activeTurnId: String? { running ? run?.turnId : externalTurnId }
+
+    private var paused: Bool {
+        guard !running, !externalRunning, !stopping else { return false }
+        return run?.status == "interrupted" || timeline.last?.turnStatus == "interrupted"
+    }
 
     private var cacheScope: ChatDiskCache.Scope? {
         flow.session.map { .init(account: $0.account.id, device: device, chat: session.id) }
@@ -1327,9 +1308,7 @@ struct WorkspaceChat: View {
                 composerFocused = true
             }
         }) { selection in
-            ChatImageGallery(selection: selection, close: {
-                setGallery(nil)
-            }) { image in
+            ChatImageGallery(selection: selection) { image in
                 #if CHAT_CAPTURE
                 if image.id.hasPrefix("fixture-"),
                    let fixture = UIImage(named: image.id == "fixture-photo-two" ? "FarlinkWordmark" : "FarlinkMark") {
@@ -1346,7 +1325,7 @@ struct WorkspaceChat: View {
                 guard let decoded = UIImage(data: try await imageBytes(image.id)) else { throw AuthFailure.unexpected }
                 return decoded
             }
-            .presentationBackground(.clear)
+            .navigationTransition(.zoom(sourceID: selection.id, in: galleryTransition))
         }
         .sheet(item: $document) { file in
             ChatQuickLook(url: file.url)
@@ -1477,6 +1456,9 @@ struct WorkspaceChat: View {
         if name == "delivery" || name == "long-draft" {
             draft = String(repeating: "长草稿保留在输入框中，操作按钮沿底部排列。", count: 5)
         }
+        if name == "paused" {
+            run = .init(requestId: "fixture-pause", turnId: "fixture-turn", status: "interrupted", preview: "")
+        }
         if name == "queue" {
             queueEntries = [.init(id: "queue-one", state: "queued", text: "当前任务结束后，请继续检查附件。", attachmentCount: 1),
                             .init(id: "queue-two", state: "uncertain", text: "最后整理检查结果。", attachmentCount: 0)]
@@ -1591,6 +1573,10 @@ struct WorkspaceChat: View {
         }
         try? await Task.sleep(for: .milliseconds(550))
         switch name {
+        case "landscape":
+            if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first {
+                scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight))
+            }
         case "focused", "effort", "attachments", "menu-overlap", "plugins", "closed", "keyboard-probe", "active-draft":
             composerFocused = true
             try? await Task.sleep(for: .milliseconds(650))
@@ -1630,11 +1616,10 @@ struct WorkspaceChat: View {
         case "approval-diff", "mcp-form":
             inspectedRequest = chatRequests.first
         case "draft-preview":
-            openDraftGallery("fixture-draft-photo")
+            openDraftGallery("fixture-draft-photo", thumbnail: UIImage(named: "FarlinkMark"))
         case "gallery":
             setGallery(.init(id: "fixture-photo-two", images: [picture, .init(id: "fixture-photo-two", name: "Farlink 标识")],
-                             origin: CGRect(x: 248, y: 342, width: 102, height: 102),
-                             thumbnail: UIImage(named: "FarlinkWordmark"), cropped: true))
+                             thumbnail: UIImage(named: "FarlinkWordmark")))
         case "long", "active", "activity-expanded", "history-top", "history-loaded": position.scrollTo(edge: .top)
         case "approval", "question", "bubble-card": position.scrollTo(edge: .bottom)
         default: break
@@ -1751,15 +1736,21 @@ struct WorkspaceChat: View {
                     .frame(height: max(1, composerHeight - 22))
                     .accessibilityHidden(true)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(width: viewportWidth > 0 ? max(1, viewportWidth - 32) : nil, alignment: .leading)
             .padding(.horizontal, 16)
             .padding(.vertical, 14)
-            .containerRelativeFrame(.horizontal)
             .scrollTargetLayout()
             .background { ChatScrollProbe(driver: scrollDriver).allowsHitTesting(false).accessibilityHidden(true) }
         }
         .scrollPosition($position)
         .defaultScrollAnchor(.bottom, for: .initialOffset)
+        .defaultScrollAnchor(followingLatest && !composerFocused ? .bottom : nil, for: .sizeChanges)
+        .onChange(of: messages != nil || !timeline.isEmpty, initial: true) { _, loaded in
+            guard loaded, initialScrollPending, followingLatest else { return }
+            initialScrollPending = false
+            position.scrollTo(edge: .bottom)
+            followNewContent()
+        }
         .onScrollGeometryChange(for: Bool.self) { geometry in
             Self.isAtBottom(geometry)
         } action: { _, value in atBottom = value }
@@ -1952,8 +1943,8 @@ struct WorkspaceChat: View {
                     ForEach(draftAttachments) { item in
                         Group {
                             if let bytes = item.thumbnail, let image = UIImage(data: bytes) {
-                                ChatThumbnailButton(name: "预览 " + item.name, open: { frame in
-                                    openDraftGallery(item.id, origin: frame, thumbnail: image)
+                                ChatThumbnailButton(name: "预览 " + item.name, id: item.id, namespace: galleryTransition, open: {
+                                    openDraftGallery(item.id, thumbnail: image)
                                 }) {
                                     Image(uiImage: image).resizable().scaledToFill()
                                         .frame(width: 108, height: 108)
@@ -1986,8 +1977,8 @@ struct WorkspaceChat: View {
         }
         if let thumb = UIImage(data: draftJPEG) {
             HStack(spacing: 6) {
-                ChatThumbnailButton(name: "预览待发送照片", open: { frame in
-                    openDraftGallery("legacy-draft", origin: frame, thumbnail: thumb)
+                ChatThumbnailButton(name: "预览待发送照片", id: "legacy-draft", namespace: galleryTransition, open: {
+                    openDraftGallery("legacy-draft", thumbnail: thumb)
                 }) {
                     Image(uiImage: thumb).resizable().scaledToFill().frame(width: 108, height: 108)
                         .clipShape(RoundedRectangle(cornerRadius: 12))
@@ -2146,6 +2137,18 @@ struct WorkspaceChat: View {
             .buttonStyle(.plain)
             .disabled(stopping)
             .accessibilityLabel("停止执行")
+        } else if paused && !hasDraft && pendingID.isEmpty {
+            Button { Task { await submit(resuming: true) } } label: {
+                Image("OpenAIPlay").resizable().scaledToFit()
+                    .frame(width: 22, height: 22)
+                    .frame(width: 38, height: 38)
+                    .foregroundStyle(.white)
+                    .background(FarlinkTheme.action, in: Circle())
+                    .frame(width: 44, height: 44)
+            }
+            .buttonStyle(.plain)
+            .disabled(!canSend || submitting)
+            .accessibilityLabel("继续任务")
         } else if hasDraft || !pendingID.isEmpty {
             Button { Task { if pendingID.isEmpty { await submit() } else { await checkDelivery() } } } label: {
                 Image(pendingID.isEmpty ? "OpenAIArrowUp" : "OpenAIArrowRotateCw")
@@ -2448,8 +2451,8 @@ struct WorkspaceChat: View {
     @ViewBuilder
     private func imageButtons(_ images: [ChatImageReference], thumbnailSide: CGFloat? = nil) -> some View {
         ForEach(images) { image in
-            ChatInlineImage(reference: image, thumbnailSide: thumbnailSide, open: { origin, thumbnail in
-                openGallery(at: image, including: images, origin: origin, thumbnail: thumbnail, cropped: thumbnailSide != nil)
+            ChatInlineImage(reference: image, thumbnailSide: thumbnailSide, namespace: galleryTransition, open: { thumbnail in
+                openGallery(at: image, including: images, thumbnail: thumbnail)
             }) {
                 let key = device + ":" + session.id + ":" + image.id
                 if let cached = imageCache[key] { return cached }
@@ -2465,28 +2468,24 @@ struct WorkspaceChat: View {
         }
     }
 
-    private func openDraftGallery(_ id: String, origin: CGRect = .zero, thumbnail: UIImage? = nil) {
+    private func openDraftGallery(_ id: String, thumbnail: UIImage? = nil) {
         var images = draftAttachments.compactMap { item in
             item.thumbnail == nil ? nil : ChatImageReference(id: item.id, name: item.name)
         }
         if !draftJPEG.isEmpty { images.append(.init(id: "legacy-draft", name: "照片")) }
         guard images.contains(where: { $0.id == id }) else { return }
         restoreGalleryFocus = composerFocused
-        composerFocused = false
-        setGallery(.init(id: id, images: images, isDraft: true, origin: origin, thumbnail: thumbnail, cropped: true))
+        setGallery(.init(id: id, images: images, isDraft: true, thumbnail: thumbnail))
     }
 
-    private func openGallery(at image: ChatImageReference, including images: [ChatImageReference],
-                             origin: CGRect, thumbnail: UIImage, cropped: Bool) {
+    private func openGallery(at image: ChatImageReference, including images: [ChatImageReference], thumbnail: UIImage) {
         var seen = Set<String>()
-        let available = (timeline.flatMap(\.images) + images).filter { seen.insert($0.id).inserted }
-        setGallery(.init(id: image.id, images: available, origin: origin, thumbnail: thumbnail, cropped: cropped))
+        let batch = images.filter { seen.insert($0.id).inserted }
+        setGallery(.init(id: image.id, images: batch, thumbnail: thumbnail))
     }
 
     private func setGallery(_ selection: ChatGallerySelection?) {
-        var transaction = Transaction(animation: nil)
-        transaction.disablesAnimations = true
-        withTransaction(transaction) { gallery = selection }
+        gallery = selection
     }
 
     private static func isAtBottom(_ geometry: ScrollGeometry) -> Bool {
@@ -2588,9 +2587,10 @@ struct WorkspaceChat: View {
         chatRequests.removeAll { $0.id == item.id }
         inspectedRequest = nil
     }
-    private func submit(queued: Bool = false) async {
-        guard hasDraft else { return }
-        acceptedText = draft
+    private func submit(queued: Bool = false, resuming: Bool = false) async {
+        guard hasDraft || (resuming && paused) else { return }
+        if resuming { run = nil; externalRunning = true }
+        acceptedText = resuming ? "继续" : draft
         acceptedAttachments = draftAttachments
         draft = ""
         draftJPEG = Data()
@@ -2598,6 +2598,10 @@ struct WorkspaceChat: View {
         closeComposer()
         jumpToBottom()
     }
-    private func interrupt() async { run = nil; externalRunning = false; externalTurnId = nil }
+    private func interrupt() async {
+        run = .init(requestId: "fixture-pause", turnId: activeTurnId, status: "interrupted", preview: "")
+        externalRunning = false
+        externalTurnId = nil
+    }
 
 }

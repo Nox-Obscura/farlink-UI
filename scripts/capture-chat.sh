@@ -50,7 +50,13 @@ for state in ${FARLINK_CAPTURE_STATES:-compact focused effort configuration atta
         xcrun simctl ui "$sim" appearance dark
         fixture=compact
     fi
-file="$out/$state.png"
+if [[ "$state" == dark-home ]]; then
+        fixture=live-home
+        xcrun simctl ui "$sim" appearance dark
+    elif [[ "$state" != dark ]]; then
+        xcrun simctl ui "$sim" appearance light
+    fi
+    file="$out/$state.png"
     captured=false
     for launch in 1 2; do
         SIMCTL_CHILD_FARLINK_CHAT_CAPTURE="$fixture" xcrun simctl launch --terminate-running-process "$sim" "$bundle"

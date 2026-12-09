@@ -32,7 +32,7 @@ import SwiftUI
             } else if fixture == "devices" {
                 WorkspaceDevicesPage(state: state, flow: flow)
             } else if fixture == "settings" {
-                WorkspaceSettings(state: state)
+                WorkspaceSettings(state: state, checkForUpdate: {})
             } else {
                 WorkspaceChat(device: "fixture-device", session: WorkspaceSession(id: "fixture-chat", title: "工作",
                     draft: false, archived: false, project: nil), flow: flow)

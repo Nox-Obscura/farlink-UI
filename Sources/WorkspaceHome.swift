@@ -133,6 +133,7 @@ private enum WorkspaceDestination: Hashable {
 struct WorkspaceHome: View {
     let account: FarlinkAccount
     let flow: AuthFlow
+    var checkForUpdate: (@MainActor () async -> Void)? = nil
     @Environment(\.scenePhase) private var scenePhase
     @State private var state = WorkspaceState()
     @State private var tab = WorkspaceTab.codex
@@ -157,7 +158,7 @@ struct WorkspaceHome: View {
             }
             Tab("设置", image: "OpenAISettingsCog", value: WorkspaceTab.settings) {
                 NavigationStack {
-                    destinations(WorkspaceSettings(state: state))
+                    destinations(WorkspaceSettings(state: state, checkForUpdate: checkForUpdate))
                 }
             }
         }
@@ -211,6 +212,7 @@ private struct WorkspaceDashboard: View {
     @State private var createdSession: WorkspaceSession?
     @State private var createdOn: String?
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var renaming: WorkspaceSession?
     @State private var archive: WorkspaceSession?
     @State private var newTitle = ""
@@ -364,17 +366,19 @@ private struct WorkspaceDashboard: View {
     private func dashboardGroup<Content: View>(_ title: String, expanded: Bool, isProject: Bool = false,
                                                 projectRunning: Bool = false,
                                                 toggle: @escaping () -> Void, @ViewBuilder content: () -> Content) -> some View {
-        let folderWidth: CGFloat = 18
+        let folderWidth: CGFloat = 22
         let labelSpacing: CGFloat = 10
         return VStack(alignment: .leading, spacing: 8) {
             Button {
-                toggle()
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) { toggle() }
             } label: {
                 HStack(spacing: labelSpacing) {
                     if isProject {
                         Image(expanded ? "OpenAIFolderOpen" : "OpenAIFolder")
                             .resizable().scaledToFit().frame(width: folderWidth, height: folderWidth)
-                            .foregroundStyle(.primary).accessibilityHidden(true)
+                            .foregroundStyle(.primary)
+                            .shadow(color: .primary.opacity(0.38), radius: 0.4)
+                            .accessibilityHidden(true)
                     }
                     Text(title).foregroundStyle(isProject ? .primary : .secondary)
                     Spacer(minLength: 8)
@@ -382,8 +386,9 @@ private struct WorkspaceDashboard: View {
                         if isProject {
                             if projectRunning { WorkspaceRunningIndicator() }
                         } else {
-                            Image("OpenAIChevronRight").resizable().scaledToFit().frame(width: 13, height: 13)
+                            Image("OpenAIChevronRight").resizable().scaledToFit().frame(width: 17, height: 17)
                                 .rotationEffect(.degrees(expanded ? 90 : 0))
+                                .shadow(color: .primary.opacity(0.44), radius: 0.4)
                         }
                     }
                 }
@@ -395,6 +400,7 @@ private struct WorkspaceDashboard: View {
             if expanded {
                 VStack(alignment: .leading, spacing: 4, content: content)
                     .padding(.leading, isProject ? folderWidth + labelSpacing : 0)
+                    .transition(.opacity)
             }
         }
     }
@@ -483,6 +489,8 @@ struct WorkspaceRunningIndicator: View {
 
 struct WorkspaceSettings: View {
     let state: WorkspaceState
+    var checkForUpdate: (@MainActor () async -> Void)? = nil
+    @State private var checkingUpdates = false
 
     var body: some View {
         List {
@@ -510,6 +518,22 @@ struct WorkspaceSettings: View {
             }
             Section("关于") {
                 LabeledContent("Farlink 版本", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—")
+                if let checkForUpdate {
+                    Button {
+                        checkingUpdates = true
+                        Task {
+                            await checkForUpdate()
+                            checkingUpdates = false
+                        }
+                    } label: {
+                        HStack {
+                            Text("检查更新")
+                            Spacer()
+                            if checkingUpdates { ProgressView() }
+                        }
+                    }
+                    .disabled(checkingUpdates)
+                }
             }
         }
         .navigationTitle("设置")

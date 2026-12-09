@@ -3,6 +3,16 @@
     {
       "filename": "wordmark.png",
       "idiom": "universal"
+    },
+    {
+      "appearances": [
+        {
+          "appearance": "luminosity",
+          "value": "dark"
+        }
+      ],
+      "filename": "wordmark-dark.png",
+      "idiom": "universal"
     }
   ],
   "info": {

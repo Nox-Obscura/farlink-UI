@@ -7,7 +7,7 @@ func hasVisibleContent(_ filename: String) -> Bool {
           let bitmap = NSBitmapImageRep(data: data) else { return false }
     let width = bitmap.pixelsWide
     let height = bitmap.pixelsHigh
-    guard width >= 1080, height >= 2000 else { return false }
+    guard min(width, height) >= 1080, max(width, height) >= 2000 else { return false }
     var low: CGFloat = 1
     var high: CGFloat = 0
     for y in stride(from: height / 12, to: height * 11 / 12, by: 7) {

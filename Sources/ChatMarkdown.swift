@@ -79,12 +79,12 @@ struct ChatMarkdown: View {
                     GridRow(alignment: .top) {
                         ForEach(Array(cells.enumerated()), id: \.offset) { _, cell in
                             styled(cell).font(.system(size: 20)).fontWeight(index == 0 ? .semibold : .regular)
-                                .frame(minWidth: 72, maxWidth: 240, alignment: .leading)
-                                .fixedSize(horizontal: true, vertical: false)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(minWidth: 72, idealWidth: 180, maxWidth: 300, alignment: .leading)
                                 .padding(.vertical, 8)
                         }
                     }
-                    if index + 1 < rows.count { Divider() }
+                    if index + 1 < rows.count { Divider().gridCellUnsizedAxes(.horizontal) }
                 }
             }
             .textSelection(.enabled)
