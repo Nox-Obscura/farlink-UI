@@ -1,5 +1,5 @@
 {
-  "snapshot": "03aa4b496846eb7d2e53fd156fc80bec012726f4565a1c4155c5de37b8c7c195",
+  "snapshot": "5502f5db2d705c563d6c9a556e2d94bb277206f20da1e0612ff5f5df459dc8fb",
   "files": {
     ".gitattributes": "705fd4d6451a31d36b3df7de96f83f30ac976c9b4a6d1e51671d8e2f33e2d0da",
     ".github/workflows/ui.yml": "bef903036828324f9d86a397917cd07d57c920ceddf28be0564a5e4b84682049",
@@ -74,7 +74,7 @@
     "Assets.xcassets/OpenAIPinFilled.imageset/Contents.json": "04aecfe35dc41b7d082327c922254f24ca925bcec03f76e5d198c83bee9656f5",
     "Assets.xcassets/OpenAIPinFilled.imageset/PinFilled.svg": "f41a283ef2fc794be21f762140d115dc58cc1525dd07020c0354a6d695a43c98",
     "Assets.xcassets/OpenAIPlay.imageset/Contents.json": "c157a9388b7ba3bee15b2d100bc8d14d8276723ebe352999b3efb3eb584f5fe4",
-    "Assets.xcassets/OpenAIPlay.imageset/Play.svg": "8946f49657781a98b473dc4e074e9ec3de67e15d5c4dbd1727c59270cc3936cc",
+    "Assets.xcassets/OpenAIPlay.imageset/Play.svg": "acbfd66de4b9e07bece88e30fe4dd284a511203a1af3af0769dd02e5bc2aaaf8",
     "Assets.xcassets/OpenAIPlugin.imageset/Contents.json": "9d173c75cde1ecebe7048830f2aa4b9cf834c4a3eddb24ab50a55aabbd130308",
     "Assets.xcassets/OpenAIPlugin.imageset/Plugin.svg": "d0a3d3ba0636b87826772dde61d5cbc178188478d193050a9167afa18ddc8a8a",
     "Assets.xcassets/OpenAIPlus.imageset/Contents.json": "ec28d1ea800e2c2deaf75610ef01f3a3f61f5823535b504a5e145f8991489dbe",
@@ -108,7 +108,7 @@
     "Sources/ChatRequestCard.swift": "69af27a6ddde93566ba17fd5bfce8a847558bb2975c6ea7684ba7b91dc11f408",
     "Sources/FarlinkApp.swift": "1816ddc26e073821fced4852b959d00468a1530fdf3e6a6396c43a1ffe51d861",
     "Sources/PreviewMocks.swift": "3a35311dccbc8a035f45ba30fa1ff4758ed6cec9752c51f89ff059af0207bbc9",
-    "Sources/WorkspaceChat.swift": "dc0ef2b79329917388d6ec6c98cac73a7f65aa085b2f43c965c7f351ce0abf84",
+    "Sources/WorkspaceChat.swift": "5b0016e93d3247d73a389b71172fc781bfc3cd0b04fd3d7062db1a62ebb74c3d",
     "Sources/WorkspaceHome.swift": "1cc7627ca4c2ee3d5bbe83511e554fc1635663855f92fd5aa8dda60ba3466893",
     "scripts/capture-chat.sh": "1775f8d8f7d5759476c4cbe97b5f2f458d02d006b2801b805e40dc8f4f455d9c",
     "scripts/check-screenshot.swift": "ecb8f1ebf8afb04602245c28cbb83b3195bfe2aa9a2e43ab98c31c1f4ff5b12e"

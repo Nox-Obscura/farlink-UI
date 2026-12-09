@@ -1917,7 +1917,7 @@ struct WorkspaceChat: View {
     private var addButton: some View {
         Button { showPanel(.attachments) } label: {
             Image("OpenAIPlusComposer").resizable().scaledToFit()
-                .frame(width: 24, height: 24).frame(width: 44, height: 44)
+                .frame(width: 39, height: 39).frame(width: 44, height: 44)
                 .contentShape(Rectangle())
                 .accessibilityLabel("添加")
         }
@@ -2150,7 +2150,7 @@ struct WorkspaceChat: View {
         } else if paused && !hasDraft && pendingID.isEmpty {
             Button { Task { await submit(resuming: true) } } label: {
                 Image("OpenAIPlay").resizable().scaledToFit()
-                    .frame(width: 22, height: 22)
+                    .frame(width: 30, height: 30)
                     .frame(width: 38, height: 38)
                     .foregroundStyle(.white)
                     .background(FarlinkTheme.action, in: Circle())
