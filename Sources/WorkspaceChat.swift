@@ -1748,7 +1748,6 @@ struct WorkspaceChat: View {
         }
         .scrollPosition($position)
         .defaultScrollAnchor(.bottom, for: .initialOffset)
-        .defaultScrollAnchor(followingLatest && !composerFocused ? .bottom : nil, for: .sizeChanges)
         .onChange(of: messages != nil || !timeline.isEmpty, initial: true) { _, loaded in
             guard loaded, initialScrollPending, followingLatest else { return }
             initialScrollPending = false
@@ -1758,9 +1757,6 @@ struct WorkspaceChat: View {
         .onScrollGeometryChange(for: Bool.self) { geometry in
             Self.isAtBottom(geometry)
         } action: { _, value in atBottom = value }
-        .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { old, new in
-            if new != old { followNewContent() }
-        }
         .onScrollPhaseChange { _, phase, context in
             switch phase {
             case .tracking, .interacting, .decelerating:
