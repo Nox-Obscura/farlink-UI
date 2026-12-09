@@ -43,13 +43,30 @@ xcrun simctl install "$sim" "$app"
 xcrun simctl ui "$sim" appearance light
 xcrun simctl list devices booted > "$out/environment.txt"
 bundle='app.farlink.ui-preview'
+xcrun swiftc scripts/check-screenshot.swift -o "$work/check-screenshot"
 for state in ${FARLINK_CAPTURE_STATES:-compact focused effort configuration attachments plugins closed active activity-expanded image long offline empty dark}; do
     fixture="$state"
     if [[ "$state" == dark ]]; then
         xcrun simctl ui "$sim" appearance dark
         fixture=compact
     fi
-    SIMCTL_CHILD_FARLINK_CHAT_CAPTURE="$fixture" xcrun simctl launch --terminate-running-process "$sim" "$bundle"
-    sleep 2.8
-    xcrun simctl io "$sim" screenshot "$out/$state.png"
+file="$out/$state.png"
+    captured=false
+    for launch in 1 2; do
+        SIMCTL_CHILD_FARLINK_CHAT_CAPTURE="$fixture" xcrun simctl launch --terminate-running-process "$sim" "$bundle"
+        sleep 2.8
+        for attempt in 1 2 3 4 5; do
+            xcrun simctl io "$sim" screenshot "$file"
+            if "$work/check-screenshot" "$file"; then
+                captured=true
+                break
+            fi
+            sleep 1
+        done
+        if $captured; then break; fi
+    done
+    if ! $captured; then
+        echo "::error::Simulator screenshot never had visible content for $state"
+        exit 1
+    fi
 done

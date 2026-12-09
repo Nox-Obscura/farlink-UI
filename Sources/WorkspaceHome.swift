@@ -56,7 +56,16 @@ private enum WorkspaceDestination: Hashable {
     private var chatPreferences: [String: HomeChatPreference] = [:]
     var device: WorkspaceDevice? { devices.first { $0.id == selected } }
 
-    func refresh(_ flow: AuthFlow, selecting id: String? = nil) async { if let id { selected = id } }
+    func refresh(_ flow: AuthFlow, selecting id: String? = nil) async {
+        if let id { selected = id }
+        guard devices.isEmpty, selected == nil else { return }
+        selected = "demo-studio"
+        devices = [.init(id: "demo-studio", name: "DEMO-STUDIO", online: true, expires: 1_900_000_000_000,
+                         platform: "Windows", authorizedVia: "iPhone")]
+        connectionUnconfirmed = false
+        applyCatalog([.init(id: "demo-chat", title: "演示工作", draft: false, archived: false,
+                            project: .init(id: "demo-project", name: "Farlink", assigned: true))], device: "demo-studio")
+    }
     func makePairing(_ flow: AuthFlow) async { pairing = .init(code: "DEMO-CODE", expiresIn: 600) }
     func revoke(_ id: String, using flow: AuthFlow) async { devices.removeAll { $0.id == id } }
     private func saveLibrary(_ account: String) async {}

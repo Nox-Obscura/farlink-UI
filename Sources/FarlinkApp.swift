@@ -1,7 +1,21 @@
 import SwiftUI
 @main struct FarlinkPreview: App {
     @State private var flow = AuthFlow()
-    var body: some Scene { WindowGroup { captureRoot } }
+    var body: some Scene {
+        WindowGroup {
+            if ProcessInfo.processInfo.environment["FARLINK_CHAT_CAPTURE"] != nil {
+                captureRoot
+            } else if let account = flow.session?.account {
+                WorkspaceHome(account: account, flow: flow).tint(FarlinkTheme.action)
+            } else {
+                NavigationStack(path: $flow.path) {
+                    WelcomeScreen(flow: flow)
+                        .navigationDestination(for: AuthRoute.self) { AuthScreen(route: $0, flow: flow) }
+                }
+                .tint(FarlinkTheme.action)
+            }
+        }
+    }
     private var captureRoot: some View {
         let fixture = ProcessInfo.processInfo.environment["FARLINK_CHAT_CAPTURE"]
         let state = WorkspaceState()

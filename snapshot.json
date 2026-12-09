@@ -1,8 +1,8 @@
 {
-  "snapshot": "56afcad3764091b664771e0f91ac3fa4e652ea44d8f0b4be1ebbc549fbd07182",
+  "snapshot": "2caa7133293c387cd7b31801943a5100797a60099501b469c90a2e809dcd69a6",
   "files": {
     ".gitattributes": "705fd4d6451a31d36b3df7de96f83f30ac976c9b4a6d1e51671d8e2f33e2d0da",
-    ".github/workflows/ui.yml": "88dc51bdffcc13b424fe25c15d019bca0eca9bfb7a9ae7cbfbc6812c660691db",
+    ".github/workflows/ui.yml": "c7e0f74a6120137d4b65c7fdee7c6900745adf918cc5586f6c36154d2652ac5f",
     "Assets.xcassets/AppIcon.appiconset/Contents.json": "9b08beb236da1b9ad76bb5c3b6f7a2dc0c0f905cf275d1ca93f5e86ed1f6ed05",
     "Assets.xcassets/AppIcon.appiconset/ios_icon_black.png": "169588e7bf10a3ceab9856aaac9a5eefe19d7167336975fc59b272e7a0ca545c",
     "Assets.xcassets/Contents.json": "26f9d6bcb345989bb8b3429ba7a5b1859fd1febd08002a303dae5b6814a9a6b3",
@@ -95,6 +95,7 @@
     "Assets.xcassets/OpenAIX.imageset/Contents.json": "39287ece5ea9489740937b5403a4653b1131b073c6e3f54b4b8461a69bc498ee",
     "Assets.xcassets/OpenAIX.imageset/X.svg": "5cdfcbc2b26c4a8c504fdfdd58d0650794e42e7d928b9ee40e53dcd36e55a426",
     "Info.plist": "21169dbde856d5183a1e6e7628b7cfec3ab304e48736b811de903ebcb7b55168",
+    "Notices/Lucide.txt": "b495047bd93a9b06913511076f504daba17d5bbeb3e0650f3bb53a4220329c57",
     "Notices/OpenAI-Apps-SDK-UI.txt": "f26a46776c890b0d7b45d042cb8a78fdca9c4742a5c7fd97f0f53767411b1cc6",
     "README.md": "f08aa733c24f25c7f4b82922fa57f44e0f0c7c4aea41011b2a8b28393a25cf61",
     "Sources/AuthViews.swift": "944b0a9e1d44dcdbf066ce135be1b9704fefa7fca1129f08b1f41078ccc4aaa8",
@@ -102,10 +103,11 @@
     "Sources/ChatDictation.swift": "4d4ebac2885d0a8bfc6a8dde89fe2b3d249cc01c751139ed7a1806713f61912c",
     "Sources/ChatMarkdown.swift": "e49f95d24047bcf08753f8b4f8d58748015edcf6b2686fb6ee7739f4ae997073",
     "Sources/ChatRequestCard.swift": "69af27a6ddde93566ba17fd5bfce8a847558bb2975c6ea7684ba7b91dc11f408",
-    "Sources/FarlinkApp.swift": "7ef910e3f0b6226a9c8354c9a8b7d0045d338858a58c0f370fcd166a5de455b5",
+    "Sources/FarlinkApp.swift": "a44da7bf3987021ee475786f6dfb76d4d5eb5fe89f856c1e790c7fde5e3039e4",
     "Sources/PreviewMocks.swift": "3a35311dccbc8a035f45ba30fa1ff4758ed6cec9752c51f89ff059af0207bbc9",
     "Sources/WorkspaceChat.swift": "b59b6b9bb593adb89ee6068741924de5b27f8fa260433d7b838eba8a59330871",
-    "Sources/WorkspaceHome.swift": "df15ac1c391aa94c70b178616d7e7887b24fa38ad137d05d0f2e7d70e82812d9",
-    "scripts/capture-chat.sh": "085a94485c184689c0bdf74bb58c45cfbe7c68693e86bef43aec27a1c5c4a9e4"
+    "Sources/WorkspaceHome.swift": "ff80edf7ebf12e4d77e28cdbc503b6b3d1e0df35bcfdfe0b3e112e80d6b02224",
+    "scripts/capture-chat.sh": "84d0e0dfe162da6ff167df54f68fb91089089ead43df3f2b2b0f7a513883f264",
+    "scripts/check-screenshot.swift": "18e1463f61fecc622c6e97479b18236eb89e3b20da483d3b3f942d4662b27901"
   }
 }

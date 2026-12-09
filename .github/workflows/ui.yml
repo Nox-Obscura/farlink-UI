@@ -1,9 +1,6 @@
 name: Farlink UI verification
 on:
   workflow_dispatch:
-concurrency:
-  group: farlink-ui-${{ github.ref }}
-  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
