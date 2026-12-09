@@ -1630,7 +1630,8 @@ struct WorkspaceChat: View {
     }
 
     private var transcript: some View {
-        ScrollView {
+        let horizontalInset: CGFloat = viewportWidth > 550 ? 52 : 16
+        return ScrollView {
             LazyVStack(alignment: .leading, spacing: 22) {
                 if let messages {
                     historyHeader
@@ -1739,8 +1740,8 @@ struct WorkspaceChat: View {
                     .frame(height: max(1, composerHeight - 22))
                     .accessibilityHidden(true)
             }
-            .frame(width: viewportWidth > 0 ? max(1, viewportWidth - 32) : nil, alignment: .leading)
-            .padding(.horizontal, 16)
+            .frame(width: viewportWidth > 0 ? max(1, viewportWidth - 2 * horizontalInset) : nil, alignment: .leading)
+            .padding(.horizontal, horizontalInset)
             .padding(.vertical, 14)
             .scrollTargetLayout()
             .background { ChatScrollProbe(driver: scrollDriver).allowsHitTesting(false).accessibilityHidden(true) }
@@ -1757,6 +1758,9 @@ struct WorkspaceChat: View {
         .onScrollGeometryChange(for: Bool.self) { geometry in
             Self.isAtBottom(geometry)
         } action: { _, value in atBottom = value }
+        .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { old, new in
+            if new != old { followNewContent() }
+        }
         .onScrollPhaseChange { _, phase, context in
             switch phase {
             case .tracking, .interacting, .decelerating:
