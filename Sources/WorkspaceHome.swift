@@ -366,7 +366,7 @@ private struct WorkspaceDashboard: View {
                                                 toggle: @escaping () -> Void, @ViewBuilder content: () -> Content) -> some View {
         let folderWidth: CGFloat = 18
         let labelSpacing: CGFloat = 10
-        VStack(alignment: .leading, spacing: 8) {
+        return VStack(alignment: .leading, spacing: 8) {
             Button {
                 toggle()
             } label: {

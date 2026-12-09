@@ -1,5 +1,5 @@
 {
-  "snapshot": "f94df80371aca1462ae304e477d9555967ed1d19368c44a0ea13e3c797954bcb",
+  "snapshot": "7cd90443d416c13ffb1032ec5a1ae4db89f74052179348c472f51078a6bfad92",
   "files": {
     ".gitattributes": "705fd4d6451a31d36b3df7de96f83f30ac976c9b4a6d1e51671d8e2f33e2d0da",
     ".github/workflows/ui.yml": "7c9230ef16db9bb2340e32fe13ff7f229cd7765acff0fd23128129cc3a741f84",
@@ -106,7 +106,7 @@
     "Sources/FarlinkApp.swift": "a44da7bf3987021ee475786f6dfb76d4d5eb5fe89f856c1e790c7fde5e3039e4",
     "Sources/PreviewMocks.swift": "3a35311dccbc8a035f45ba30fa1ff4758ed6cec9752c51f89ff059af0207bbc9",
     "Sources/WorkspaceChat.swift": "b59b6b9bb593adb89ee6068741924de5b27f8fa260433d7b838eba8a59330871",
-    "Sources/WorkspaceHome.swift": "d81bc8682c2518c3c18be0a22649b30e71e0d1d3ce15de42a554d400a86a0853",
+    "Sources/WorkspaceHome.swift": "112e916b5ca571523fa0a54fa1542337a35fbade49d11eba2da85b2df4cd6467",
     "scripts/capture-chat.sh": "84d0e0dfe162da6ff167df54f68fb91089089ead43df3f2b2b0f7a513883f264",
     "scripts/check-screenshot.swift": "18e1463f61fecc622c6e97479b18236eb89e3b20da483d3b3f942d4662b27901"
   }
