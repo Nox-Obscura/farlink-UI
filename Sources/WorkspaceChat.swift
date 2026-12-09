@@ -40,6 +40,37 @@ private struct ChatAttachmentDraft: Codable, Identifiable, Sendable {
     var key: String { "draft-attachment:" + id }
 }
 
+private struct ChatOutgoingMessage: Codable, Identifiable {
+    let id: String
+    let text: String
+    let attachments: [ChatAttachmentDraft]
+    let jpegPreview: Data?
+    let previousUserID: String?
+    var waiting: Bool
+    var dispatched: Bool? = nil
+    var canonicalID: String? = nil
+    var legacyJPEG: Data? = nil
+    var skill: String? = nil
+}
+
+private struct ChatQuestionReply: Decodable, Identifiable {
+    let questionItemId: String
+    let question: String
+    let answer: String
+    var id: String { questionItemId }
+
+    static func decode(_ text: String) -> [Self]? {
+        let start = "<send_user_message_question_reply>"
+        let end = "</send_user_message_question_reply>"
+        let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard value.hasPrefix(start), value.hasSuffix(end), value.count > start.count + end.count,
+              let replies = try? JSONDecoder().decode([Self].self,
+                from: Data(value.dropFirst(start.count).dropLast(end.count).utf8)),
+              (1...3).contains(replies.count) else { return nil }
+        return replies
+    }
+}
+
 private struct ChatImageReference: Codable, Equatable, Identifiable, Sendable {
     let id: String
     let name: String
@@ -109,6 +140,7 @@ private struct ChatTimelineRow: Codable, Equatable, Identifiable, Sendable {
     let readNames: [String]?
     var changes: [ChatFileChange]? = nil
     var attachments: [ChatFileReference]? = nil
+    var clientId: String? = nil
 }
 
 private struct ChatTurn: Identifiable {
@@ -1111,6 +1143,7 @@ struct WorkspaceChat: View {
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage private var draft: String
     @AppStorage private var pendingID: String
+    @AppStorage private var outgoingData: Data
     @AppStorage private var pendingTurnID: String
     @AppStorage private var draftJPEG: Data
     @AppStorage private var attachmentMetadata: Data
@@ -1153,16 +1186,12 @@ struct WorkspaceChat: View {
     @State private var imagePageCursors: [String: String] = [:]
     @State private var position = ScrollPosition(idType: String.self)
     @State private var revision = 0
-    @State private var acceptedText: String?
-    @State private var acceptedAttachments: [ChatAttachmentDraft] = []
-    @State private var userRowBeforeSend: String?
     @State private var scrollDriver = ChatScrollDriver()
     @State private var showingWorkspace = false
     @State private var confirmingReset = false
     @State private var gallery: ChatGallerySelection?
     @Namespace private var galleryTransition
     @State private var restoreGalleryFocus = false
-    @State private var composerHeight: CGFloat = 56
     @State private var viewportWidth: CGFloat = 0
     @FocusState private var composerFocused: Bool
     @State private var imageCache = ChatThumbnailCache()
@@ -1176,7 +1205,6 @@ struct WorkspaceChat: View {
     @State private var camera = false
     @State private var photoPicker = false
     @State private var selectedPhotos: [PhotosPickerItem] = []
-    @State private var attachmentProgress: Double?
     @State private var checkingDelivery = false
     @State private var liveCursor = ""
     @State private var liveText: [ChatLiveText] = []
@@ -1203,6 +1231,7 @@ struct WorkspaceChat: View {
         let key = "Farlink.Chat.\(device).\(session.id)"
         _draft = AppStorage(wrappedValue: "", key + ".draft")
         _pendingID = AppStorage(wrappedValue: "", key + ".request")
+        _outgoingData = AppStorage(wrappedValue: Data(), key + ".outgoing")
         _pendingTurnID = AppStorage(wrappedValue: "", key + ".request-turn")
         _draftJPEG = AppStorage(wrappedValue: Data(), key + ".jpeg")
         _attachmentMetadata = AppStorage(wrappedValue: Data(), key + ".attachment-metadata")
@@ -1239,19 +1268,9 @@ struct WorkspaceChat: View {
         options?.models.first { $0.id == modelID } ?? options?.models.first(where: \.isDefault)
     }
 
-    private var outgoing: String? {
-        let text = submitting || !pendingID.isEmpty ? draft.trimmingCharacters(in: .whitespacesAndNewlines) : acceptedText
-        if let latest = timeline.last(where: { $0.kind == "user" }),
-           latest.id != userRowBeforeSend, latest.text == text,
-           text?.isEmpty == false || !latest.images.isEmpty {
-            return nil
-        }
-        return text
-    }
-
-    private var outgoingAttachments: [ChatAttachmentDraft] {
-        guard outgoing != nil else { return [] }
-        return submitting && acceptedText == nil || !pendingID.isEmpty ? draftAttachments : acceptedAttachments
+    private var outgoingMessages: [ChatOutgoingMessage] {
+        get { (try? JSONDecoder().decode([ChatOutgoingMessage].self, from: outgoingData)) ?? [] }
+        nonmutating set { outgoingData = (try? JSONEncoder().encode(newValue)) ?? Data() }
     }
 
     var body: some View {
@@ -1268,9 +1287,6 @@ struct WorkspaceChat: View {
                     .accessibilityHidden(true)
             }
             composer
-                .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height in
-                    if !composerFocused { composerHeight = height }
-                }
                 .background(alignment: .bottom) { composerBackdrop }
                 .overlay(alignment: .top) { returnToBottomButton }
             panelOverlay
@@ -1398,7 +1414,7 @@ struct WorkspaceChat: View {
             }
         }
         .confirmationDialog("结束发送核对", isPresented: $confirmingReset, titleVisibility: .visible) {
-            Button("保留草稿") { pendingID = ""; pendingTurnID = ""; error = nil }
+            Button("保留草稿") { restoreOutgoingDraft(); error = nil }
             Button("取消", role: .cancel) {}
         } message: {
             Text("请先查看会话记录，确认这条消息是否已送达。")
@@ -1456,7 +1472,8 @@ struct WorkspaceChat: View {
         canSend = name != "offline"
         draft = name == "plugins" ? "@" : name == "active-draft" ? "补充一个要求" : ""
         pendingID = name == "delivery" ? "fixture-pending" : ""
-        if name == "delivery" || name == "long-draft" {
+        outgoingMessages = []
+        if name == "long-draft" {
             draft = String(repeating: "长草稿保留在输入框中，操作按钮沿底部排列。", count: 5)
         }
         if name == "paused" {
@@ -1557,6 +1574,19 @@ struct WorkspaceChat: View {
                     .init(id: "format", title: "希望用哪种格式生成报告？", options: ["Markdown", "PDF"])
                 ] : [], state: "pending")]
         }
+        if name == "delivery" || name == "delivery-confirmed" {
+            let image = UIImage(named: "FarlinkMark")?.pngData()
+            outgoingMessages = [.init(id: "fixture-pending", text: "请核对我刚附上的图片。",
+                attachments: [.init(id: "fixture-outgoing-photo", name: "预览.png", thumbnail: image)],
+                jpegPreview: nil, previousUserID: "user", waiting: name == "delivery")]
+        }
+        if name == "question-answer",
+           let answer = try? JSONEncoder().encode([["questionItemId": "fixture-answer",
+            "question": "你希望使用哪一种报告格式？请考虑你是否需要保留可编辑文字，以便后续继续调整标题和目录。",
+            "answer": "使用 Markdown"]]) {
+            timeline.append(row("question-answer", kind: "user", text: "<send_user_message_question_reply>\n" +
+                String(decoding: answer, as: UTF8.self) + "\n</send_user_message_question_reply>", turnID: "fixture-answer-turn"))
+        }
         if name == "approval-diff" || name == "mcp-form" {
             let file = name == "approval-diff"
             chatRequests = [.init(id: "fixture-sheet", kind: file ? "file" : "mcp", turnId: "fixture-turn",
@@ -1624,7 +1654,7 @@ struct WorkspaceChat: View {
             setGallery(.init(id: secondImage.id, images: [picture, secondImage],
                              thumbnail: UIImage(named: "FarlinkWordmark"), sourceID: "user:" + secondImage.id))
         case "long", "active", "activity-expanded", "history-top", "history-loaded": position.scrollTo(edge: .top)
-        case "approval", "question", "bubble-card": position.scrollTo(edge: .bottom)
+        case "approval", "question", "question-answer", "delivery", "delivery-confirmed", "bubble-card": position.scrollTo(edge: .bottom)
         default: break
         }
     }
@@ -1635,7 +1665,7 @@ struct WorkspaceChat: View {
             LazyVStack(alignment: .leading, spacing: 22) {
                 if let messages {
                     historyHeader
-                    if messages.isEmpty && timeline.isEmpty && outgoing == nil && !running {
+                    if messages.isEmpty && timeline.isEmpty && outgoingMessages.isEmpty && !running {
                         ContentUnavailableView { Label("暂无消息", image: "OpenAIChat") }
                     }
                     ForEach(ChatTurn.group(timeline)) { turn in
@@ -1652,12 +1682,17 @@ struct WorkspaceChat: View {
                             else { replyText(message.text) }
                         }
                     }
-                    if let outgoing {
+                    ForEach(outgoingMessages.filter { $0.canonicalID == nil }) { message in
                         VStack(alignment: .trailing, spacing: 8) {
-                            if !outgoingAttachments.isEmpty {
+                            if !message.attachments.isEmpty || message.jpegPreview != nil {
                                 ScrollView(.horizontal) {
                                     HStack(spacing: 6) {
-                                        ForEach(outgoingAttachments) { item in
+                                        if let bytes = message.jpegPreview, let image = UIImage(data: bytes) {
+                                            Image(uiImage: image).resizable().scaledToFill()
+                                                .frame(width: 102, height: 102)
+                                                .clipShape(RoundedRectangle(cornerRadius: 9))
+                                        }
+                                        ForEach(message.attachments) { item in
                                             if let bytes = item.thumbnail, let image = UIImage(data: bytes) {
                                                 Image(uiImage: image).resizable().scaledToFill()
                                                     .frame(width: 102, height: 102)
@@ -1671,21 +1706,15 @@ struct WorkspaceChat: View {
                                 .defaultScrollAnchor(.trailing, for: .alignment)
                                 .scrollIndicators(.hidden)
                             }
-                            HStack(alignment: .bottom, spacing: 6) {
-                                if submitting && !outgoing.isEmpty { WorkspaceRunningIndicator() }
-                                if !outgoing.isEmpty { userBubble(outgoing) }
+                            if !message.text.isEmpty {
+                                userBubble(message.text, waiting: message.waiting)
                             }
                         }
-                        .frame(maxWidth: .infinity, alignment: .trailing)
-                        .id("farlink-outgoing")
-                    }
-                    if !pendingID.isEmpty && !submitting {
-                        HStack(spacing: 10) {
-                            Text("发送结果待确认").foregroundStyle(.secondary)
-                            Button("核对") { Task { await checkDelivery() } }.disabled(checkingDelivery)
+                        .overlay(alignment: .topLeading) {
+                            if message.text.isEmpty && message.waiting { deliveryIndicator }
                         }
-                        .font(.footnote)
                         .frame(maxWidth: .infinity, alignment: .trailing)
+                        .id(message.id)
                     }
                     ForEach(liveText.filter { entry in
                         !timeline.contains { $0.id == entry.id && $0.turnId == entry.turnId }
@@ -1737,7 +1766,7 @@ struct WorkspaceChat: View {
                 }
                 Color.clear
                     .frame(maxWidth: .infinity)
-                    .frame(height: max(1, composerHeight - 22))
+                    .frame(height: 34)
                     .accessibilityHidden(true)
             }
             .frame(width: viewportWidth > 0 ? max(1, viewportWidth - 2 * horizontalInset) : nil, alignment: .leading)
@@ -1793,9 +1822,7 @@ struct WorkspaceChat: View {
 
     private var composer: some View {
         VStack(alignment: .leading, spacing: 7) {
-            if let attachmentProgress {
-                ProgressView(value: attachmentProgress) { Text("正在传输附件").font(.footnote) }
-            } else if let downloadingFile {
+            if let downloadingFile {
                 HStack(spacing: 7) { ProgressView().controlSize(.small); Text("正在下载 \(downloadingFile)").lineLimit(1) }
                     .font(.footnote).foregroundStyle(.secondary)
             } else if let error, messages != nil {
@@ -1803,7 +1830,7 @@ struct WorkspaceChat: View {
             } else if messages != nil && loadingRevision == nil && !canSend {
                 Text("这段会话暂时只能读取。").font(.footnote).foregroundStyle(.secondary)
             }
-            if !pendingID.isEmpty && !submitting {
+            if !pendingID.isEmpty && !submitting && error != nil {
                 Button("结束核对，保留草稿") { confirmingReset = true }
                     .font(.footnote)
                     .buttonStyle(.borderless)
@@ -1815,12 +1842,12 @@ struct WorkspaceChat: View {
                 if expanded { attachmentStrip }
                 layout {
                 if !expanded { addButton }
-                TextField("发送消息", text: $draft, axis: .vertical)
+                TextField("发送消息", text: $draft, prompt: Text("发送消息").foregroundStyle(.secondary), axis: .vertical)
                     .font(.system(size: 20))
                     .lineLimit(1...5)
                     .textFieldStyle(.plain)
                     .multilineTextAlignment(.leading)
-                    .padding(.horizontal, expanded ? 9 : 5)
+                    .padding(.horizontal, expanded ? 9 : 3)
                     .padding(.top, expanded ? 10 : 0)
                     .frame(maxWidth: .infinity, minHeight: expanded ? 49 : 44,
                            alignment: expanded ? .topLeading : .leading)
@@ -1869,7 +1896,7 @@ struct WorkspaceChat: View {
     }
 
     private var composerExpanded: Bool {
-        if composerFocused || composerPanel == .effort || composerPanel == .plugins || !pendingID.isEmpty ||
+        if composerFocused || composerPanel == .effort || composerPanel == .plugins ||
             draft.contains("\n") || hasAttachments || !skillID.isEmpty { return true }
         guard !draft.isEmpty else { return false }
         let width = (draft as NSString).size(withAttributes: [.font: UIFont.systemFont(ofSize: 20)]).width
@@ -1913,7 +1940,7 @@ struct WorkspaceChat: View {
     private var addButton: some View {
         Button { showPanel(.attachments) } label: {
             Image("OpenAIPlusComposer").resizable().scaledToFit()
-                .frame(width: 39, height: 39).frame(width: 44, height: 44)
+                .frame(width: 32, height: 32).frame(width: 44, height: 44)
                 .contentShape(Rectangle())
                 .accessibilityLabel("添加")
         }
@@ -2131,7 +2158,7 @@ struct WorkspaceChat: View {
 
     @ViewBuilder
     private var composerAction: some View {
-        if activeTurnId != nil && !hasDraft && pendingID.isEmpty {
+        if activeTurnId != nil && !hasDraft {
             Button { Task { await interrupt() } } label: {
                 RoundedRectangle(cornerRadius: 2)
                     .fill(.white)
@@ -2143,7 +2170,7 @@ struct WorkspaceChat: View {
             .buttonStyle(.plain)
             .disabled(stopping)
             .accessibilityLabel("停止执行")
-        } else if paused && !hasDraft && pendingID.isEmpty {
+        } else if paused && !hasDraft {
             Button { Task { await submit(resuming: true) } } label: {
                 Image("OpenAIPlay").resizable().scaledToFit()
                     .frame(width: 30, height: 30)
@@ -2153,11 +2180,11 @@ struct WorkspaceChat: View {
                     .frame(width: 44, height: 44)
             }
             .buttonStyle(.plain)
-            .disabled(!canSend || submitting)
+            .disabled(!canSend || submitting || !pendingID.isEmpty)
             .accessibilityLabel("继续任务")
-        } else if hasDraft || !pendingID.isEmpty {
-            Button { Task { if pendingID.isEmpty { await submit() } else { await checkDelivery() } } } label: {
-                Image(pendingID.isEmpty ? "OpenAIArrowUp" : "OpenAIArrowRotateCw")
+        } else if hasDraft {
+            Button { Task { await submit() } } label: {
+                Image("OpenAIArrowUp")
                     .resizable().scaledToFit().frame(width: 25, height: 25)
                     .frame(width: 38, height: 38)
                     .foregroundStyle(.white)
@@ -2165,9 +2192,8 @@ struct WorkspaceChat: View {
                     .frame(width: 44, height: 44)
             }
             .buttonStyle(.plain)
-            .disabled(submitting || checkingDelivery || (pendingID.isEmpty &&
-                (!canSend || !hasDraft || ((running || externalRunning) && activeTurnId == nil))))
-            .accessibilityLabel(pendingID.isEmpty ? "发送消息" : "核对发送")
+            .disabled(submitting || !pendingID.isEmpty || !canSend || ((running || externalRunning) && activeTurnId == nil))
+            .accessibilityLabel("发送消息")
             .contextMenu {
                 if (running || externalRunning), hasDraft, pendingID.isEmpty {
                     Button("完成后发送", systemImage: "clock") { Task { await submit(queued: true) } }
@@ -2176,7 +2202,17 @@ struct WorkspaceChat: View {
         }
     }
 
-    private func userBubble(_ text: String, images: [ChatImageReference] = [], attachments: [ChatFileReference] = [], batchID: String? = nil) -> some View {
+    private var deliveryIndicator: some View {
+        Button { Task { await checkDelivery() } } label: {
+            WorkspaceRunningIndicator()
+        }
+        .buttonStyle(.plain)
+        .disabled(submitting || checkingDelivery)
+        .accessibilityLabel("核对发送")
+    }
+
+    private func userBubble(_ text: String, images: [ChatImageReference] = [], attachments: [ChatFileReference] = [],
+                            batchID: String? = nil, waiting: Bool = false) -> some View {
         let visibleText = text.replacingOccurrences(of: "[ \\t\\r\\n]+$", with: "", options: .regularExpression)
         return VStack(alignment: .trailing, spacing: 8) {
             if !images.isEmpty {
@@ -2194,13 +2230,28 @@ struct WorkspaceChat: View {
                         }
                         .buttonStyle(.plain)
                     }
-                    if !visibleText.isEmpty { ChatUserText(text: visibleText) }
+                    if let replies = ChatQuestionReply.decode(visibleText) {
+                        ForEach(replies) { reply in
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(reply.question)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(2)
+                                ChatUserText(text: reply.answer)
+                            }
+                        }
+                    } else if !visibleText.isEmpty {
+                        ChatUserText(text: visibleText)
+                    }
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
                 .foregroundStyle(colorScheme == .dark ? Color.white.opacity(0.94) : FarlinkTheme.action)
                 .background(FarlinkTheme.action.opacity(colorScheme == .dark ? 0.42 : 0.14),
                             in: RoundedRectangle(cornerRadius: 22, style: .circular))
+                .overlay(alignment: .topLeading) {
+                    if waiting { deliveryIndicator.offset(x: -22, y: 3) }
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
@@ -2410,7 +2461,8 @@ struct WorkspaceChat: View {
     @ViewBuilder
     private func timelineEntry(_ row: ChatTimelineRow) -> some View {
         if row.kind == "user" {
-            userBubble(row.text ?? "", images: row.images, attachments: row.attachments ?? [], batchID: row.id)
+            userBubble(row.text ?? "", images: row.images, attachments: row.attachments ?? [], batchID: row.id,
+                       waiting: !pendingID.isEmpty && outgoingMessages.contains { $0.canonicalID == row.id && $0.waiting })
         } else {
             let base = row.text ?? ""
             let live = liveText.first { $0.id == row.id && $0.turnId == row.turnId }?.text
@@ -2547,6 +2599,18 @@ struct WorkspaceChat: View {
         default: nil
         }
     }
+
+    private func restoreOutgoingDraft() {
+        if let message = outgoingMessages.first(where: { $0.id == pendingID }) {
+            draft = message.text
+            attachmentMetadata = (try? JSONEncoder().encode(message.attachments)) ?? Data()
+            draftJPEG = message.legacyJPEG ?? Data()
+            skillID = message.skill ?? ""
+            outgoingMessages.removeAll { $0.id == message.id }
+        }
+        pendingID = ""
+        pendingTurnID = ""
+    }
     private func restoreChatCache() async {}
     private func migrateLegacyPhoto() async {}
     private func watchLive() async {}
@@ -2556,7 +2620,13 @@ struct WorkspaceChat: View {
         historyCursor = nil
     }
     private func refreshRequestStatus(_ id: String) async { pendingChatRequest = "" }
-    private func checkDelivery() async { pendingID = ""; pendingTurnID = "" }
+    private func checkDelivery(reportFailure: Bool = true) async {
+        if let index = outgoingMessages.firstIndex(where: { $0.id == pendingID }) {
+            outgoingMessages[index].waiting = false
+        }
+        pendingID = ""
+        pendingTurnID = ""
+    }
     private func stageImageData(_ bytes: Data) async {
         if let image = UIImage(data: bytes) { await stageImage(image) }
     }
@@ -2597,13 +2667,16 @@ struct WorkspaceChat: View {
     private func submit(queued: Bool = false, resuming: Bool = false) async {
         guard hasDraft || (resuming && paused) else { return }
         if resuming { run = nil; externalRunning = true }
-        acceptedText = resuming ? "继续" : draft
-        acceptedAttachments = draftAttachments
+        pendingID = UUID().uuidString
+        outgoingMessages.append(.init(id: pendingID, text: resuming ? "继续" : draft,
+            attachments: draftAttachments, jpegPreview: nil, previousUserID: nil, waiting: true))
         draft = ""
         draftJPEG = Data()
         attachmentMetadata = Data()
         closeComposer()
         jumpToBottom()
+        try? await Task.sleep(for: .seconds(1))
+        await checkDelivery()
     }
     private func interrupt() async {
         run = .init(requestId: "fixture-pause", turnId: activeTurnId, status: "interrupted", preview: "")
