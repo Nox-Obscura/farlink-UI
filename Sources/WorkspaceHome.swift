@@ -189,6 +189,17 @@ struct WorkspaceHome: View {
             resumeSync = false
             foregroundSync = true
             state.chatConnectionError = nil
+            #if CHAT_CAPTURE
+            let fixture = ProcessInfo.processInfo.environment["FARLINK_CHAT_CAPTURE"]
+            if fixture?.hasPrefix("banner-") == true {
+                await state.refresh(flow)
+                if fixture == "banner-settings" { tab = .settings }
+                if fixture == "banner-search" { codexPath = [.search] }
+                state.error = "Farlink 服务暂时不可用。"
+                foregroundSync = false
+                return
+            }
+            #endif
             defer {
                 foregroundSync = false
                 if Task.isCancelled { resumeSync = true }

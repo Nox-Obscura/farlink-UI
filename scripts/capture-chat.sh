@@ -77,19 +77,24 @@ if [[ "$state" == dark-home ]]; then
     if [[ "$state" == scroll-replay || "$state" == scroll-reopen ]]; then
         data="$(simctl get_app_container "$sim" "$bundle" data)/tmp"
         rm -f "$data/farlink-replay-ready" "$data/farlink-replay-start" "$data/farlink-replay-done" "$data/farlink-reopen-done"
-        SIMCTL_CHILD_FARLINK_CHAT_CAPTURE="$fixture" simctl launch --terminate-running-process "$sim" "$bundle"
+        SIMCTL_CHILD_FARLINK_EXTERNAL_REPLAY_RECORDING=1 SIMCTL_CHILD_FARLINK_CHAT_CAPTURE="$fixture" simctl launch --terminate-running-process "$sim" "$bundle"
         if [[ "$state" == scroll-replay ]]; then
             for second in {1..25}; do
                 if [[ -f "$data/farlink-replay-ready" ]]; then break; fi
                 sleep 1
             done
             test -f "$data/farlink-replay-ready"
+            xcrun simctl io "$sim" recordVideo --codec=h264 --force "$out/scroll-replay.mp4" >"$out/scroll-replay-recorder.txt" 2>&1 &
+            recorder=$!
+            sleep 1
             touch "$data/farlink-replay-start"
             for second in {1..70}; do
                 if [[ -f "$data/farlink-replay-done" ]]; then break; fi
                 sleep 1
             done
-            cp "$data/scroll-replay.csv" "$data/scroll-replay.txt" "$data/scroll-replay.mp4" "$out/"
+            kill -INT "$recorder" 2>/dev/null || true
+            wait "$recorder" || true
+            cp "$data/scroll-replay.csv" "$data/scroll-replay.txt" "$out/"
             cat "$out/scroll-replay.txt"
             xcrun swiftc -parse-as-library scripts/check-recording.swift -o "$work/check-recording"
             if ! "$work/check-recording" "$out/scroll-replay.mp4" | tee "$out/scroll-replay-frames.txt"; then

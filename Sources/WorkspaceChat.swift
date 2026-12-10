@@ -80,6 +80,9 @@ private struct ChatOutgoingMessage: Codable, Identifiable {
     var acceptedTurnID: String? = nil
     var legacyJPEG: Data? = nil
     var skill: String? = nil
+
+    var imageCount: Int { attachments.filter { $0.thumbnail != nil }.count + (jpegPreview == nil ? 0 : 1) }
+    var fileCount: Int { attachments.count - attachments.filter { $0.thumbnail != nil }.count }
 }
 
 private struct ChatQuestionReply: Decodable, Identifiable {
@@ -708,22 +711,29 @@ private struct ChatUserText: View {
                     if !expanded { limitedHeight = height }
                 }
             if expanded || fullHeight > limitedHeight + 1 {
-                Button(expanded ? "收起" : "显示更多") {
-                    if expanded {
-                        var transaction = Transaction(animation: nil)
-                        transaction.disablesAnimations = true
-                        withTransaction(transaction) { expanded = false }
-                    } else {
-                        layoutChange { expanded = true }
-                    }
-                }
+                Button(expanded ? "收起" : "显示更多") { setExpanded(!expanded) }
                 .font(.footnote.weight(.medium))
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
             }
         }
+        #if CHAT_CAPTURE
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("farlink.capture.toggle-long"))) { event in
+            if text.hasPrefix("折叠验收："), let value = event.object as? Bool { setExpanded(value) }
+        }
+        #endif
         .contextMenu {
             Button { UIPasteboard.general.string = text } label: { Label("复制", image: "OpenAICopy") }
+        }
+    }
+
+    private func setExpanded(_ target: Bool) {
+        if target {
+            layoutChange { expanded = true }
+        } else {
+            var transaction = Transaction(animation: nil)
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { expanded = false }
         }
     }
 }
@@ -813,10 +823,12 @@ private final class ChatScrollTrace: NSObject {
         max(-scroll.adjustedContentInset.top, scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.bounds.height)
     }
 
-    func begin(_ phase: String, recordingTo file: URL) throws {
+    func begin(_ phase: String, recordingTo file: URL?) throws {
         self.phase = phase
-        guard let window = scroll?.window else { throw CocoaError(.fileWriteUnknown) }
-        recording = try ChatReplayRecording(window: window, file: file)
+        if let file {
+            guard let window = scroll?.window else { throw CocoaError(.fileWriteUnknown) }
+            recording = try ChatReplayRecording(window: window, file: file)
+        }
         let link = CADisplayLink(target: self, selector: #selector(sample))
         link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
         link.add(to: .main, forMode: .common)
@@ -850,7 +862,7 @@ private final class ChatScrollTrace: NSObject {
         let summary = "samples=\(samples.count-1) invalid=\(invalid) shifted=\(shifted) readingDrift=\(unstable) pinMisses=\(pinMisses)/\(pinSamples) bottomGap=\(gap) bottomButton=\(bottomButton)"
         try? Data(samples.joined(separator: "\n").utf8).write(to: path.appendingPathComponent("scroll-replay.csv"))
         try? Data(summary.utf8).write(to: path.appendingPathComponent("scroll-replay.txt"))
-        let recorded = await recording?.finish() == true
+        let recorded = await recording?.finish() ?? true
         let passed = recorded && samples.count > 100 && invalid == 0 && shifted == 0 && unstable == 0 &&
             pinSamples > 20 && pinMisses <= pinSamples / 10 && gap < 3 && !bottomButton
         try? Data((passed ? "passed" : "failed").utf8).write(to: path.appendingPathComponent("farlink-replay-done"))
@@ -1809,7 +1821,9 @@ struct WorkspaceChat: View {
                 try? await Task.sleep(for: .milliseconds(100))
                 if Task.isCancelled { return }
             }
-            try! trace.begin("following", recordingTo: temporary.appendingPathComponent("scroll-replay.mp4"))
+            let recording = ProcessInfo.processInfo.environment["FARLINK_EXTERNAL_REPLAY_RECORDING"] == "1"
+                ? nil : temporary.appendingPathComponent("scroll-replay.mp4")
+            try! trace.begin("following", recordingTo: recording)
             var text = "正在生成回复。"
             let activeTurn = "replay-stream-turn"
             for step in 0..<150 {
@@ -1856,6 +1870,27 @@ struct WorkspaceChat: View {
                 }
                 try? await Task.sleep(for: .milliseconds(52))
             }
+            trace.phase = "collapse-preparation"
+            let collapseText = String(repeating: "折叠验收：这是一段用于验证长消息收起位置的文本。\n", count: 60)
+            timeline.append(row("replay-collapse", kind: "user", text: collapseText, turnID: "replay-collapse-turn"))
+            try? await Task.sleep(for: .milliseconds(250))
+            jumpToBottom()
+            try? await Task.sleep(for: .milliseconds(450))
+            let collapsed = scroll.contentSize.height
+            for _ in 0..<3 {
+                trace.phase = "expand-message"
+                NotificationCenter.default.post(name: Notification.Name("farlink.capture.toggle-long"), object: true)
+                try? await Task.sleep(for: .milliseconds(450))
+                let expanded = scroll.contentSize.height
+                precondition(expanded > collapsed + 500, "Long-message expansion was not applied")
+                followingLatest = false
+                trace.phase = "collapse-message"
+                NotificationCenter.default.post(name: Notification.Name("farlink.capture.toggle-long"), object: false)
+                try? await Task.sleep(for: .milliseconds(450))
+                precondition(abs(scroll.contentSize.height - collapsed) < 20, "Collapse left an invalid transcript height")
+                jumpToBottom()
+            }
+            trace.phase = "following-again"
             try? await Task.sleep(for: .milliseconds(650))
             await trace.finish(at: temporary, bottomButton: !atBottom)
             return
@@ -2062,31 +2097,7 @@ struct WorkspaceChat: View {
                     }
                     ForEach(outgoingMessages.filter { $0.canonicalID == nil }) { message in
                         VStack(alignment: .trailing, spacing: 8) {
-                            if !message.attachments.isEmpty || message.jpegPreview != nil {
-                                ScrollView(.horizontal) {
-                                    HStack(spacing: 6) {
-                                        if let bytes = message.jpegPreview, let image = UIImage(data: bytes) {
-                                            Image(uiImage: image).resizable().scaledToFill()
-                                                .frame(width: 102, height: 102)
-                                                .clipShape(RoundedRectangle(cornerRadius: 9))
-                                        }
-                                        ForEach(message.attachments) { item in
-                                            Group {
-                                                if let bytes = item.thumbnail, let image = UIImage(data: bytes) {
-                                                    Image(uiImage: image).resizable().scaledToFill()
-                                                        .frame(width: 102, height: 102)
-                                                        .clipShape(RoundedRectangle(cornerRadius: 9))
-                                                } else {
-                                                    Label(item.name, image: "OpenAIFile").font(.footnote).lineLimit(1)
-                                                }
-                                            }
-                                            .overlay { draftUploadRing(item.id) }
-                                        }
-                                    }
-                                }
-                                .defaultScrollAnchor(.trailing, for: .alignment)
-                                .scrollIndicators(.hidden)
-                            }
+                            outgoingAttachments(message)
                             if !message.text.isEmpty {
                                 userBubble(message.text, waiting: message.waiting)
                             }
@@ -2894,10 +2905,52 @@ struct WorkspaceChat: View {
     }
 
     @ViewBuilder
+    private func outgoingAttachments(_ message: ChatOutgoingMessage) -> some View {
+        if !message.attachments.isEmpty || message.jpegPreview != nil {
+            ScrollView(.horizontal) {
+                HStack(spacing: 6) {
+                    if let bytes = message.jpegPreview, let image = UIImage(data: bytes) {
+                        Image(uiImage: image).resizable().scaledToFill()
+                            .frame(width: 102, height: 102)
+                            .clipShape(RoundedRectangle(cornerRadius: 9))
+                    }
+                    ForEach(message.attachments) { item in
+                        Group {
+                            if let bytes = item.thumbnail, let image = UIImage(data: bytes) {
+                                Image(uiImage: image).resizable().scaledToFill()
+                                    .frame(width: 102, height: 102)
+                                    .clipShape(RoundedRectangle(cornerRadius: 9))
+                            } else {
+                                Label(item.name, image: "OpenAIFile").font(.footnote).lineLimit(1)
+                            }
+                        }
+                        .overlay { draftUploadRing(item.id) }
+                    }
+                }
+            }
+            .defaultScrollAnchor(.trailing, for: .alignment)
+            .scrollIndicators(.hidden)
+            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+            .clipped()
+        }
+    }
+
+    @ViewBuilder
     private func timelineEntry(_ row: ChatTimelineRow) -> some View {
         if row.kind == "user" {
-            userBubble(row.text ?? "", images: row.images, attachments: row.attachments ?? [], batchID: row.id,
-                       waiting: !pendingID.isEmpty && outgoingMessages.contains { $0.canonicalID == row.id && $0.waiting })
+            let outgoing = outgoingMessages.first { $0.canonicalID == row.id }
+            let showStaged = outgoing.map {
+                row.images.count < $0.imageCount || (row.attachments?.count ?? 0) < $0.fileCount
+            } ?? false
+            VStack(alignment: .trailing, spacing: 8) {
+                if let outgoing, showStaged { outgoingAttachments(outgoing) }
+                userBubble(row.text ?? "", images: showStaged ? [] : row.images,
+                           attachments: showStaged ? [] : row.attachments ?? [], batchID: row.id,
+                           waiting: outgoing?.waiting == true)
+            }
+            .overlay(alignment: .topLeading) {
+                if showStaged, (row.text ?? "").isEmpty, outgoing?.waiting == true { deliveryIndicator }
+            }
         } else {
             let base = row.text ?? ""
             let live = liveText.first { $0.id == row.id && $0.turnId == row.turnId }?.text

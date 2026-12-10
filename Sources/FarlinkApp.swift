@@ -28,6 +28,8 @@ import SwiftUI
         return Group {
             if fixture == "scroll-reopen" {
                 ChatReopenCapture(flow: flow)
+            } else if fixture?.hasPrefix("banner-") == true, let account = flow.session?.account {
+                WorkspaceHome(account: account, flow: flow)
             } else {
                 NavigationStack {
                     if ["offline-home", "offline-search", "search-closed", "live-home", "projects-home",
