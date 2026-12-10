@@ -59,8 +59,25 @@ if [[ "$state" == dark-home ]]; then
     file="$out/$state.png"
     captured=false
     for launch in 1 2; do
-        SIMCTL_CHILD_FARLINK_CHAT_CAPTURE="$fixture" xcrun simctl launch --terminate-running-process "$sim" "$bundle"
-        sleep 2.8
+        if [[ "$state" == rotation-repeat ]]; then
+            data="$(xcrun simctl get_app_container "$sim" "$bundle" data)"
+            marker="$data/tmp/farlink-rotation-replay"
+            launch_log="$out/rotation-repeat-console.txt"
+            unlink "$marker" 2>/dev/null || true
+            SIMCTL_CHILD_FARLINK_CHAT_CAPTURE="$fixture" xcrun simctl launch --console-pty --terminate-running-process "$sim" "$bundle" >"$launch_log" 2>&1 &
+            for wait_step in {1..25}; do
+                if [[ -f "$marker" ]]; then break; fi
+                sleep 1
+            done
+            if [[ ! -f "$marker" ]]; then
+                tail -60 "$launch_log"
+                echo "::error::Rotation replay did not finish all orientation checks"
+                exit 1
+            fi
+        else
+            SIMCTL_CHILD_FARLINK_CHAT_CAPTURE="$fixture" xcrun simctl launch --terminate-running-process "$sim" "$bundle"
+            sleep 2.8
+        fi
         for attempt in 1 2 3 4 5; do
             xcrun simctl io "$sim" screenshot "$file"
             if "$work/check-screenshot" "$file"; then

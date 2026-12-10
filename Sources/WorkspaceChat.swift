@@ -1618,22 +1618,35 @@ struct WorkspaceChat: View {
                             text: "这段历史包含多行正文，用于检查有新输出时阅读位置是否保持。", phase: "final_answer", turnID: turnID)]
             }
             await Task.yield()
+            if name == "rotation-repeat" { try? await Task.sleep(for: .milliseconds(500)) }
             position.scrollTo(id: "reading-turn-4", anchor: .top)
             followingLatest = false
             if name == "rotation-repeat" {
                 guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else {
                     preconditionFailure("No window scene for rotation")
                 }
-                let orientations: [UIInterfaceOrientationMask] = [.landscapeRight, .portrait, .landscapeLeft, .portrait, .landscapeRight]
-                for orientation in orientations {
-                    scene.requestGeometryUpdate(.iOS(interfaceOrientations: orientation))
-                    try? await Task.sleep(for: .milliseconds(390))
+                let orientations: [(UIInterfaceOrientationMask, UIInterfaceOrientation)] = [
+                    (.landscapeRight, .landscapeRight), (.portrait, .portrait), (.landscapeLeft, .landscapeLeft),
+                    (.portrait, .portrait), (.landscapeRight, .landscapeRight),
+                ]
+                for (mask, orientation) in orientations {
+                    scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask))
+                    for _ in 0..<30 {
+                        try? await Task.sleep(for: .milliseconds(100))
+                        if scene.interfaceOrientation == orientation && (viewportWidth > 550) == orientation.isLandscape { break }
+                    }
+                    try? await Task.sleep(for: .milliseconds(400))
+                    precondition(scene.interfaceOrientation == orientation && (viewportWidth > 550) == orientation.isLandscape,
+                                 "Transcript did not adopt the requested orientation")
+                    guard let scroll = scrollDriver.scrollView else { preconditionFailure("Transcript scroll view missing after rotation") }
+                    let viewport = scroll.bounds
+                    precondition(!viewport.isEmpty && scroll.contentSize.height > viewport.height,
+                                 "Transcript content missing after rotation")
+                    precondition(abs(scroll.contentOffset.x + scroll.adjustedContentInset.left) < 1,
+                                 "Transcript shifted horizontally after rotation")
                 }
-                guard let scroll = scrollDriver.scrollView else { preconditionFailure("Transcript scroll view missing after rotation") }
-                precondition(viewportWidth > 550 && scroll.bounds.width > 550 && scroll.contentSize.height > scroll.bounds.height,
-                             "Transcript did not lay out in landscape after repeated rotation")
-                precondition(abs(scroll.contentOffset.x + scroll.adjustedContentInset.left) < 1,
-                             "Transcript shifted horizontally after rotation")
+                print("Farlink rotation replay passed")
+                try? Data("passed".utf8).write(to: URL.temporaryDirectory.appendingPathComponent("farlink-rotation-replay"))
                 return
             }
             if name == "reading-keyboard" || name == "reading-dismissed" {
