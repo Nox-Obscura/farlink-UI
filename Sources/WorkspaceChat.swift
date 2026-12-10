@@ -753,8 +753,11 @@ private struct ChatScrollRequest: Equatable {
 private final class ChatScrollDriver {
     private(set) weak var scrollView: UIScrollView?
     private var sizeObservation: NSKeyValueObservation?
+    private var offsetObservation: NSKeyValueObservation?
     private var pendingCorrection = false
+    private var pendingMeasurement = false
     var followsLatest: (() -> Bool)?
+    var updateAtBottom: ((Bool) -> Void)?
 
     func observe(_ view: UIScrollView) {
         guard view !== scrollView else { return }
@@ -764,6 +767,22 @@ private final class ChatScrollDriver {
             // UIKit emits content-size changes during layout. Use its committed
             // viewport after SwiftUI finishes applying the same layout.
             MainActor.assumeIsolated { self?.correctAfterLayout() }
+        }
+        offsetObservation = view.observe(\.contentOffset) { [weak self] _, _ in
+            MainActor.assumeIsolated { self?.measureAfterLayout() }
+        }
+    }
+
+    private func measureAfterLayout() {
+        guard !pendingMeasurement else { return }
+        pendingMeasurement = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            pendingMeasurement = false
+            guard let view = scrollView else { return }
+            let inset = view.adjustedContentInset
+            let bottom = max(-inset.top, view.contentSize.height + inset.bottom - view.bounds.height)
+            updateAtBottom?(view.contentOffset.y >= bottom - 2)
         }
     }
 
@@ -775,6 +794,7 @@ private final class ChatScrollDriver {
             pendingCorrection = false
             if followsLatest?() == true { moveToBottom(animated: false) }
             else { clampAfterShrink() }
+            measureAfterLayout()
         }
     }
 
@@ -801,6 +821,7 @@ private final class ChatScrollDriver {
 private struct ChatScrollProbe: UIViewRepresentable {
     let driver: ChatScrollDriver
     let followsLatest: () -> Bool
+    let updateAtBottom: (Bool) -> Void
 
     func makeUIView(context: Context) -> Probe {
         let view = Probe()
@@ -811,6 +832,7 @@ private struct ChatScrollProbe: UIViewRepresentable {
     func updateUIView(_ view: Probe, context: Context) {
         view.driver = driver
         driver.followsLatest = followsLatest
+        driver.updateAtBottom = updateAtBottom
     }
 
     final class Probe: UIView {
@@ -883,15 +905,15 @@ private final class ChatScrollTrace: NSObject {
         recording?.capture(at: link.timestamp)
     }
 
-    func finish(at path: URL, bottomButton: Bool) async {
+    func finish(at path: URL, bottomButton: Bool, collapseFailures: Int) async {
         stop()
         let gap = scroll.map { abs(Self.bottom($0) - $0.contentOffset.y) } ?? .infinity
-        let summary = "samples=\(samples.count-1) invalid=\(invalid) shifted=\(shifted) readingDrift=\(unstable) pinMisses=\(pinMisses)/\(pinSamples) bottomGap=\(gap) bottomButton=\(bottomButton)"
+        let summary = "samples=\(samples.count-1) invalid=\(invalid) shifted=\(shifted) readingDrift=\(unstable) pinMisses=\(pinMisses)/\(pinSamples) bottomGap=\(gap) bottomButton=\(bottomButton) collapseFailures=\(collapseFailures)"
         try? Data(samples.joined(separator: "\n").utf8).write(to: path.appendingPathComponent("scroll-replay.csv"))
         try? Data(summary.utf8).write(to: path.appendingPathComponent("scroll-replay.txt"))
         let recorded = await recording?.finish() ?? true
         let passed = recorded && samples.count > 100 && invalid == 0 && shifted == 0 && unstable == 0 &&
-            pinSamples > 20 && pinMisses <= pinSamples / 10 && gap < 3 && !bottomButton
+            pinSamples > 20 && pinMisses <= pinSamples / 10 && gap < 3 && !bottomButton && collapseFailures == 0
         try? Data((passed ? "passed" : "failed").utf8).write(to: path.appendingPathComponent("farlink-replay-done"))
     }
 }
@@ -1905,26 +1927,26 @@ struct WorkspaceChat: View {
             trace.phase = "collapse-preparation"
             let collapseText = String(repeating: "折叠验收：这是一段用于验证长消息收起位置的文本。\n", count: 60)
             timeline.append(row("replay-collapse", kind: "user", text: collapseText, turnID: "replay-collapse-turn"))
-            try? await Task.sleep(for: .milliseconds(250))
-            jumpToBottom()
-            try? await Task.sleep(for: .milliseconds(450))
+            requestScroll(to: "replay-collapse-turn", anchor: .bottom)
+            try? await Task.sleep(for: .milliseconds(550))
             let collapsed = scroll.contentSize.height
+            var collapseFailures = 0
             for _ in 0..<3 {
                 trace.phase = "expand-message"
                 NotificationCenter.default.post(name: Notification.Name("farlink.capture.toggle-long"), object: true)
                 try? await Task.sleep(for: .milliseconds(450))
                 let expanded = scroll.contentSize.height
-                precondition(expanded > collapsed + 500, "Long-message expansion was not applied")
+                if expanded <= collapsed + 500 { collapseFailures += 1 }
                 followingLatest = false
                 trace.phase = "collapse-message"
                 NotificationCenter.default.post(name: Notification.Name("farlink.capture.toggle-long"), object: false)
                 try? await Task.sleep(for: .milliseconds(450))
-                precondition(abs(scroll.contentSize.height - collapsed) < 20, "Collapse left an invalid transcript height")
+                if abs(scroll.contentSize.height - collapsed) >= 20 { collapseFailures += 1 }
                 jumpToBottom()
             }
             trace.phase = "following-again"
             try? await Task.sleep(for: .milliseconds(650))
-            await trace.finish(at: temporary, bottomButton: !atBottom)
+            await trace.finish(at: temporary, bottomButton: !atBottom, collapseFailures: collapseFailures)
             return
         }
         if name.hasPrefix("reading-") || name == "rotation-repeat" {
@@ -2201,9 +2223,11 @@ struct WorkspaceChat: View {
             .padding(.top, 14)
             .clipped()
             .background {
-                ChatScrollProbe(driver: scrollDriver) { [following = $followingLatest, scrolling = $userScrolling] in
+                ChatScrollProbe(driver: scrollDriver, followsLatest: { [following = $followingLatest, scrolling = $userScrolling] in
                     following.wrappedValue && !scrolling.wrappedValue
-                }
+                }, updateAtBottom: { [bottom = $atBottom] value in
+                    if bottom.wrappedValue != value { bottom.wrappedValue = value }
+                })
                 .allowsHitTesting(false).accessibilityHidden(true)
             }
         }
