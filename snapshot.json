@@ -1,8 +1,8 @@
 {
-  "snapshot": "bd20d6c5c42b854e435e8e530b33b2c5972d6ca7f9400136f08900f00caaab48",
+  "snapshot": "b51828bea9045bcea92e74fb385f4c19121fffa2cf2de72fbf48dad79380b603",
   "files": {
     ".gitattributes": "705fd4d6451a31d36b3df7de96f83f30ac976c9b4a6d1e51671d8e2f33e2d0da",
-    ".github/workflows/ui.yml": "50605c7c91f0189569f9897379b5932079115b96d91407d0ac74e0280b2965dd",
+    ".github/workflows/ui.yml": "e52fc7ed60668586b4ce66ff29a4d81d32dbca99d542a3059a3bbc796ce44e75",
     "Assets.xcassets/AppIcon.appiconset/Contents.json": "b8e0c9e5b07e30f6cc72918ab48b1b4ebbc74092896ac430906859d9db0051a1",
     "Assets.xcassets/AppIcon.appiconset/ios_icon_black.png": "169588e7bf10a3ceab9856aaac9a5eefe19d7167336975fc59b272e7a0ca545c",
     "Assets.xcassets/Contents.json": "f5fb0e1f3a8142892ed092efb5955c1c2cc537003a89ad7bbdb9dade7fe8985f",
@@ -108,9 +108,9 @@
     "Sources/ChatRequestCard.swift": "69af27a6ddde93566ba17fd5bfce8a847558bb2975c6ea7684ba7b91dc11f408",
     "Sources/FarlinkApp.swift": "1816ddc26e073821fced4852b959d00468a1530fdf3e6a6396c43a1ffe51d861",
     "Sources/PreviewMocks.swift": "3a35311dccbc8a035f45ba30fa1ff4758ed6cec9752c51f89ff059af0207bbc9",
-    "Sources/WorkspaceChat.swift": "170f9f80fdf8fff1a3df89ba75847bc44bab2b8ef592e625e989e6f51b8fceef",
+    "Sources/WorkspaceChat.swift": "0e5ce3060cb99a204aa110a5a456224241ad96b1c17f873c1d839022bba7b7e9",
     "Sources/WorkspaceHome.swift": "1cc7627ca4c2ee3d5bbe83511e554fc1635663855f92fd5aa8dda60ba3466893",
-    "scripts/capture-chat.sh": "1775f8d8f7d5759476c4cbe97b5f2f458d02d006b2801b805e40dc8f4f455d9c",
+    "scripts/capture-chat.sh": "1c3c8916eac3e033fb9d052f9c8bcba06759c445982870e02b5e82c9038324fb",
     "scripts/check-screenshot.swift": "ecb8f1ebf8afb04602245c28cbb83b3195bfe2aa9a2e43ab98c31c1f4ff5b12e"
   }
 }

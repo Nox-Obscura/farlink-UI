@@ -1011,7 +1011,7 @@ private struct ChatGalleryPagingBounds: UIViewRepresentable {
                 var parent = self?.superview
                 while let candidate = parent {
                     if let pager = candidate as? UIScrollView, pager.isPagingEnabled {
-                        pager.bounces = false
+                        if pager.bounces { pager.bounces = false }
                         break
                     }
                     parent = candidate.superview
@@ -1122,7 +1122,8 @@ private struct ChatGalleryZoom: UIViewRepresentable {
             guard let size = picture.image?.size, size.width > 0, size.height > 0,
                   bounds.width > 0, bounds.height > 0 else { return }
             let ratio = size.width / size.height
-            if fittedViewport != bounds.size || abs(imageRatio - ratio) > 0.005 {
+            let needsFit = fittedViewport != bounds.size || abs(imageRatio - ratio) > 0.005
+            if needsFit {
                 fittedViewport = bounds.size
                 imageRatio = ratio
                 setZoomScale(1, animated: false)
@@ -1131,6 +1132,9 @@ private struct ChatGalleryZoom: UIViewRepresentable {
                 contentSize = picture.frame.size
             }
             centerPicture()
+            if needsFit, zoomScale <= 1 {
+                setContentOffset(CGPoint(x: -contentInset.left, y: -contentInset.top), animated: false)
+            }
         }
 
         func viewForZooming(in scrollView: UIScrollView) -> UIView? { picture }
@@ -1150,10 +1154,6 @@ private struct ChatGalleryZoom: UIViewRepresentable {
             let vertical = max(0, bounds.height - contentSize.height) / 2
             let centering = UIEdgeInsets(top: vertical, left: horizontal, bottom: vertical, right: horizontal)
             if centering != contentInset { contentInset = centering }
-            if zoomScale <= 1, !isZooming {
-                let centered = CGPoint(x: -horizontal, y: -vertical)
-                if contentOffset != centered { contentOffset = centered }
-            }
         }
 
         @objc private func singleTap() { onTap?() }

@@ -8,6 +8,10 @@ on:
           - macos-26
           - macos-26-intel
         default: macos-26
+      states:
+        description: Optional affected UI states for a follow-up verification
+        type: string
+        default: ''
 permissions:
   contents: read
 jobs:
@@ -29,8 +33,10 @@ jobs:
           PY
       - name: Compile SwiftUI and capture actual iPhone Simulator screens
         env:
-          FARLINK_CAPTURE_STATES: compact focused effort configuration attachments plugins active paused activity-expanded gallery live-home dark-home projects-home reading-stream reading-keyboard reading-dismissed reading-reconnect delivery delivery-confirmed question question-answer git-view file-review multi-attachments draft-preview draft-uploading draft-upload-preview image-unavailable devices settings landscape
-        run: bash scripts/capture-chat.sh
+          FARLINK_CAPTURE_STATES: ${{ inputs.states || 'compact focused effort configuration attachments plugins active paused activity-expanded gallery live-home dark-home projects-home reading-stream reading-keyboard reading-dismissed reading-reconnect delivery delivery-confirmed question question-answer git-view file-review multi-attachments draft-preview draft-uploading draft-upload-preview image-unavailable devices settings landscape' }}
+        run: |
+          [[ "$FARLINK_CAPTURE_STATES" =~ ^[a-z0-9\ -]+$ ]]
+          bash scripts/capture-chat.sh
       - name: Record completed screenshot provenance
         if: success()
         run: |

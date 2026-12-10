@@ -72,6 +72,8 @@ if [[ "$state" == dark-home ]]; then
         if $captured; then break; fi
     done
     if ! $captured; then
+        xcrun simctl spawn "$sim" log show --last 45s --style compact --predicate 'processImagePath CONTAINS[c] "Farlink"' \
+            > "$out/$state-log.txt" 2>&1 || true
         echo "::error::Simulator screenshot never had visible content for $state"
         exit 1
     fi
