@@ -577,7 +577,9 @@ private struct ChatThumbnailButton<Content: View>: View {
 
     var body: some View {
         Button(action: open) {
-            content().matchedTransitionSource(id: id, in: namespace)
+            content()
+                .contentShape(Rectangle())
+                .matchedTransitionSource(id: id, in: namespace)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(name)
@@ -589,11 +591,10 @@ private struct ChatInlineImage: View {
     let sourceID: String
     let thumbnailSide: CGFloat?
     let namespace: Namespace.ID
-    let open: (UIImage) -> Void
+    let open: (UIImage?) -> Void
     let load: @MainActor () async throws -> UIImage
     @State private var image: UIImage?
     @State private var failure = false
-    @State private var attempt = 0
 
     var body: some View {
         Group {
@@ -603,6 +604,7 @@ private struct ChatInlineImage: View {
                         Image(uiImage: image)
                             .resizable().scaledToFill()
                             .frame(width: thumbnailSide, height: thumbnailSide)
+                            .clipped()
                             .clipShape(RoundedRectangle(cornerRadius: 9))
                     } else {
                         Image(uiImage: image)
@@ -612,22 +614,21 @@ private struct ChatInlineImage: View {
                     }
                 }
                 .accessibilityHint("打开大图")
-            } else if failure {
-                Button {
-                    failure = false
-                    attempt += 1
-                } label: {
+            } else {
+                ChatThumbnailButton(name: reference.name, id: sourceID, namespace: namespace, open: { open(nil) }) {
                     placeholder {
-                        Image("OpenAIArrowRotateCw").resizable().scaledToFit().frame(width: 22, height: 22)
+                        if failure {
+                            Image("OpenAIArrowRotateCw").resizable().scaledToFit().frame(width: 22, height: 22)
+                        } else {
+                            ProgressView()
+                        }
                     }
                 }
-                .accessibilityLabel("重新加载图片")
-            } else {
-                placeholder { ProgressView() }.accessibilityLabel("正在加载图片")
+                .accessibilityHint(failure ? "打开大图并重试加载" : "打开大图")
             }
         }
         .buttonStyle(.plain)
-        .task(id: attempt) {
+        .task(id: reference.id) {
             guard image == nil else { return }
             do { image = try await load() }
             catch where !Task.isCancelled { failure = true }
@@ -712,21 +713,9 @@ private final class ChatScrollDriver {
         }
     }
 
-    func bottom(animated: Bool, interrupting: Bool) -> Bool {
-        guard let scrollView else { return false }
-        if interrupting {
-            let present = scrollView.contentOffset
-            scrollView.setContentOffset(present, animated: false)
-            if scrollView.isDragging {
-                scrollView.panGestureRecognizer.isEnabled = false
-                scrollView.panGestureRecognizer.isEnabled = true
-            }
-        } else if scrollView.isDragging || scrollView.isDecelerating { return false }
-        scrollView.layoutIfNeeded()
-        let insets = scrollView.adjustedContentInset
-        let bottom = max(-insets.top, scrollView.contentSize.height - scrollView.bounds.height + insets.bottom)
-        scrollView.setContentOffset(CGPoint(x: -insets.left, y: bottom), animated: animated)
-        return true
+    func interruptMomentum() {
+        guard let scrollView, scrollView.isDecelerating else { return }
+        scrollView.setContentOffset(scrollView.contentOffset, animated: false)
     }
 }
 
@@ -932,7 +921,7 @@ private struct ChatImageGallery: View {
     let load: @MainActor (ChatImageReference) async throws -> UIImage
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var selectedID: String
+    @State private var selectedID: String?
     @State private var sharedPage: (id: String, image: UIImage)?
     @State private var controlsVisible = true
     @State private var zoomed = false
@@ -940,29 +929,39 @@ private struct ChatImageGallery: View {
     init(selection: ChatGallerySelection, load: @escaping @MainActor (ChatImageReference) async throws -> UIImage) {
         self.selection = selection
         self.load = load
-        _selectedID = State(initialValue: selection.id)
+        _selectedID = State(initialValue: Optional(selection.id))
     }
 
     var body: some View {
         ZStack(alignment: .top) {
             Color.black.ignoresSafeArea()
-            TabView(selection: $selectedID) {
-                ForEach(selection.images) { reference in
-                    ChatGalleryPage(reference: reference, selected: selectedID == reference.id,
-                        initial: reference.id == selection.id ? selection.thumbnail : nil,
-                        load: { try await load(reference) },
-                        loaded: { image in
-                            if selectedID == reference.id { sharedPage = image.map { (reference.id, $0) } }
-                        }, zoomChanged: { enlarged in
-                            if selectedID == reference.id { zoomed = enlarged }
-                        }, toggleControls: {
-                            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) { controlsVisible.toggle() }
-                        })
-                        .background { ChatGalleryPagingBounds().allowsHitTesting(false) }
-                        .tag(reference.id)
+            GeometryReader { viewport in
+                ScrollView(.horizontal) {
+                    LazyHStack(spacing: 0) {
+                        ForEach(selection.images) { reference in
+                            ChatGalleryPage(reference: reference, selected: selectedID == reference.id,
+                                initial: reference.id == selection.id ? selection.thumbnail : nil,
+                                load: { try await load(reference) },
+                                loaded: { image in
+                                    if selectedID == reference.id { sharedPage = image.map { (reference.id, $0) } }
+                                }, zoomChanged: { enlarged in
+                                    if selectedID == reference.id { zoomed = enlarged }
+                                }, toggleControls: {
+                                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) { controlsVisible.toggle() }
+                                })
+                                .frame(width: viewport.size.width, height: viewport.size.height)
+                                .clipped()
+                                .id(reference.id)
+                        }
+                    }
+                    .scrollTargetLayout()
+                    .background { ChatGalleryPagingBounds().allowsHitTesting(false) }
                 }
+                .scrollTargetBehavior(.paging)
+                .scrollPosition(id: $selectedID)
+                .scrollIndicators(.hidden)
+                .scrollDisabled(zoomed || selection.images.count < 2)
             }
-            .tabViewStyle(.page(indexDisplayMode: .never))
             .ignoresSafeArea()
             if controlsVisible {
                 HStack {
@@ -1010,8 +1009,8 @@ private struct ChatGalleryPagingBounds: UIViewRepresentable {
             DispatchQueue.main.async { [weak self] in
                 var parent = self?.superview
                 while let candidate = parent {
-                    if let pager = candidate as? UIScrollView, pager.isPagingEnabled {
-                        if pager.bounces { pager.bounces = false }
+                    if let pager = candidate as? UIScrollView {
+                        pager.bounces = false
                         break
                     }
                     parent = candidate.superview
@@ -1224,6 +1223,7 @@ struct WorkspaceChat: View {
     @State private var submitting = false
     @State private var stopping = false
     @State private var error: String?
+    @State private var connectionError: String?
     @State private var atBottom = true
     @State private var followingLatest = true
     @State private var initialScrollPending = true
@@ -1337,6 +1337,10 @@ struct WorkspaceChat: View {
             panelOverlay
         }
         .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { viewportWidth = $0 }
+        .overlay(alignment: .top) {
+            FarlinkStatusBanner(text: connectionError ?? (loadingRevision != nil && messages == nil ? "正在同步信息…" : nil),
+                                busy: connectionError == nil)
+        }
         .navigationTitle(session.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
@@ -1373,6 +1377,9 @@ struct WorkspaceChat: View {
         }) { selection in
             ChatImageGallery(selection: selection) { image in
                 #if CHAT_CAPTURE
+                if image.id == "fixture-unloaded" {
+                    try await Task.sleep(for: .seconds(20))
+                }
                 if image.id.hasPrefix("fixture-"),
                    let fixture = UIImage(named: image.id == "fixture-photo-two" ? "FarlinkWordmark" : "FarlinkMark") {
                     return fixture
@@ -1601,10 +1608,17 @@ struct WorkspaceChat: View {
             timeline.append(row("new-reply", kind: "assistant", text: "最新输出", phase: "final_answer", turnID: "new-turn"))
             followNewContent()
             if name == "reading-dismissed" { closeComposer() }
+            if name == "reading-bottom" {
+                jumpToBottom()
+                try? await Task.sleep(for: .milliseconds(450))
+                guard let scroll = scrollDriver.scrollView else { preconditionFailure("Transcript scroll view missing") }
+                precondition(scroll.contentOffset.y + scroll.bounds.height + scroll.adjustedContentInset.bottom >= scroll.contentSize.height - 3,
+                             "One tap did not reach the last transcript item")
+            }
             if name == "reading-reconnect" {
                 guard let scroll = scrollDriver.scrollView else { preconditionFailure("Transcript scroll view missing") }
                 let before = scroll.contentOffset
-                error = "Farlink 服务暂时不可用，请稍后重试。"
+                connectionError = "Farlink 服务暂时不可用，请稍后重试。"
                 canSend = false
                 scroll.setContentOffset(CGPoint(x: before.x + 16, y: before.y), animated: false)
                 try? await Task.sleep(for: .milliseconds(400))
@@ -1712,6 +1726,9 @@ struct WorkspaceChat: View {
         case "gallery":
             setGallery(.init(id: secondImage.id, images: [picture, secondImage],
                              thumbnail: UIImage(named: "FarlinkWordmark"), sourceID: "user:" + secondImage.id))
+        case "gallery-unloaded":
+            let unloaded = ChatImageReference(id: "fixture-unloaded", name: "加载中的演示图片")
+            setGallery(.init(id: unloaded.id, images: [picture, unloaded]))
         case "long", "active", "activity-expanded", "history-top", "history-loaded": position.scrollTo(edge: .top)
         case "approval", "question", "question-answer", "delivery", "delivery-confirmed", "bubble-card": position.scrollTo(edge: .bottom)
         default: break
@@ -1828,15 +1845,16 @@ struct WorkspaceChat: View {
                 }
                 Color.clear
                     .frame(maxWidth: .infinity)
-                    .frame(height: 34)
+                    .frame(height: 48)
                     .accessibilityHidden(true)
+                    .id("chat-transcript-bottom")
             }
+            .scrollTargetLayout()
             .containerRelativeFrame(.horizontal, alignment: .leading) { width, _ in
                 max(1, width - 2 * horizontalInset)
             }
             .padding(.horizontal, horizontalInset)
-            .padding(.vertical, 14)
-            .scrollTargetLayout()
+            .padding(.top, 14)
             .background { ChatScrollProbe(driver: scrollDriver).allowsHitTesting(false).accessibilityHidden(true) }
         }
         .scrollPosition($position)
@@ -1844,8 +1862,7 @@ struct WorkspaceChat: View {
         .onChange(of: messages != nil || !timeline.isEmpty, initial: true) { _, loaded in
             guard loaded, initialScrollPending, followingLatest else { return }
             initialScrollPending = false
-            position.scrollTo(edge: .bottom)
-            followNewContent()
+            position.scrollTo(id: "chat-transcript-bottom", anchor: .bottom)
         }
         .onScrollGeometryChange(for: Bool.self) { geometry in
             Self.isAtBottom(geometry)
@@ -1896,7 +1913,7 @@ struct WorkspaceChat: View {
                     .font(.footnote).foregroundStyle(.secondary)
             } else if let error, messages != nil {
                 Text(error).font(.footnote).foregroundStyle(.secondary)
-            } else if messages != nil && loadingRevision == nil && !canSend {
+            } else if messages != nil && loadingRevision == nil && !canSend && connectionError == nil {
                 Text("这段会话暂时只能读取。").font(.footnote).foregroundStyle(.secondary)
             }
             if !pendingID.isEmpty && !submitting && error != nil {
@@ -2631,7 +2648,7 @@ struct WorkspaceChat: View {
         setGallery(.init(id: id, images: images, isDraft: true, thumbnail: thumbnail))
     }
 
-    private func openGallery(at image: ChatImageReference, including images: [ChatImageReference], sourceID: String, thumbnail: UIImage) {
+    private func openGallery(at image: ChatImageReference, including images: [ChatImageReference], sourceID: String, thumbnail: UIImage?) {
         var seen = Set<String>()
         let batch = images.filter { seen.insert($0.id).inserted }
         setGallery(.init(id: image.id, images: batch, thumbnail: thumbnail, sourceID: sourceID))
@@ -2648,8 +2665,9 @@ struct WorkspaceChat: View {
     private func jumpToBottom() {
         followingLatest = true
         userScrolling = false
-        if !scrollDriver.bottom(animated: !reduceMotion, interrupting: true) {
-            position.scrollTo(edge: .bottom)
+        scrollDriver.interruptMomentum()
+        withTransaction(Transaction(animation: nil)) {
+            position.scrollTo(id: "chat-transcript-bottom", anchor: .bottom)
         }
     }
 
@@ -2658,7 +2676,7 @@ struct WorkspaceChat: View {
         Task { @MainActor in
             await Task.yield()
             guard followingLatest, !userScrolling, !composerFocused, composerPanel == nil else { return }
-            _ = scrollDriver.bottom(animated: false, interrupting: false)
+            position.scrollTo(id: "chat-transcript-bottom", anchor: .bottom)
         }
     }
 

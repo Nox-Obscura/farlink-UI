@@ -33,6 +33,8 @@ import SwiftUI
                 WorkspaceDevicesPage(state: state, flow: flow)
             } else if fixture == "settings" {
                 WorkspaceSettings(state: state, checkForUpdate: {})
+            } else if fixture == "notification-settings" {
+                FarlinkNotificationSettings()
             } else {
                 WorkspaceChat(device: "fixture-device", session: WorkspaceSession(id: "fixture-chat", title: "工作",
                     draft: false, archived: false, project: nil), flow: flow)

@@ -201,6 +201,7 @@ struct ChatRequestCard: View {
     let refresh: () -> Void
     @State private var answers: [String: String] = [:]
     @State private var folded = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var isQuestion: Bool { request.kind == "question" }
     private var isMCP: Bool { request.kind == "mcp" }
@@ -215,8 +216,14 @@ struct ChatRequestCard: View {
                     .font(.headline)
                 Spacer(minLength: 0)
                 if isQuestion {
-                    Button(folded ? "展开" : "收起") { withAnimation(.easeInOut(duration: 0.18)) { folded.toggle() } }
-                        .font(.subheadline)
+                    Button {
+                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) { folded.toggle() }
+                    } label: {
+                        if folded { Text("回答问题").font(.subheadline) }
+                        else { Image("OpenAIX").resizable().scaledToFit().frame(width: 14, height: 14).padding(8) }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(folded ? "展开问题" : "收起问题")
                 }
             }
             if !folded {
@@ -290,16 +297,25 @@ struct ChatRequestCard: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(question.title).font(.body.weight(.semibold))
                     ForEach(Array(question.options.enumerated()), id: \.offset) { index, option in
+                        let selected = answers[question.id] == option
                         Button { answers[question.id] = option } label: {
                             HStack {
-                                Text("\(index + 1)").foregroundStyle(.secondary).monospacedDigit()
+                                Text("\(index + 1)").font(.subheadline.monospacedDigit())
+                                    .frame(width: 24, height: 24)
+                                    .foregroundStyle(selected ? FarlinkTheme.action : Color.secondary)
+                                    .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 6))
                                 Text(option).frame(maxWidth: .infinity, alignment: .leading)
-                                if answers[question.id] == option { Image("OpenAICheck") }
+                                if selected { Image("OpenAICheck").foregroundStyle(FarlinkTheme.action) }
                             }
                             .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
                             .frame(minHeight: 44)
-                            .background(.quaternary, in: RoundedRectangle(cornerRadius: 11))
-                        }.buttonStyle(.plain)
+                            .background(selected ? FarlinkTheme.action.opacity(0.13) : Color(uiColor: .tertiarySystemFill),
+                                        in: RoundedRectangle(cornerRadius: 11))
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
                     }
                     TextField("或自行撰写回复", text: Binding(get: { answers[question.id] ?? "" },
                                                              set: { answers[question.id] = String($0.prefix(600)) }), axis: .vertical)
@@ -308,8 +324,14 @@ struct ChatRequestCard: View {
                 }
             }
             HStack {
+                Button("跳过") {
+                    answer(Dictionary(uniqueKeysWithValues: request.questions.map {
+                        ($0.id, "跳过本次问题，按现有信息继续。")
+                    }))
+                }
+                .buttonStyle(.plain)
                 Spacer()
-                Button("发送答案") { answer(answers) }
+                Button("发送") { answer(answers.mapValues { $0.trimmingCharacters(in: .whitespacesAndNewlines) }) }
                     .buttonStyle(.borderedProminent).disabled(!complete)
             }
         }.disabled(disabled)

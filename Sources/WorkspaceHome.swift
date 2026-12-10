@@ -39,7 +39,7 @@ private struct HomeChatPreference: Codable, Sendable {
 }
 
 private enum WorkspaceDestination: Hashable {
-    case account, devices, search, appearance, historyCache
+    case account, devices, search, appearance, historyCache, notifications
     case session(device: String, entry: WorkspaceSession)
 }
 @MainActor @Observable final class WorkspaceState {
@@ -174,6 +174,7 @@ struct WorkspaceHome: View {
             case .devices: WorkspaceDevicesPage(state: state, flow: flow)
             case .appearance: WorkspaceAppearance()
             case .historyCache: WorkspaceHistoryCache(accountID: account.id)
+            case .notifications: FarlinkNotificationSettings()
             case .search:
                 WorkspaceSearch(sessions: state.sessions, device: state.selected, accountID: account.id) { device, session in
                     if state.preference(for: session, device: device).hidden {
@@ -276,6 +277,11 @@ private struct WorkspaceDashboard: View {
             }
         }
         .refreshable { await state.refresh(flow) }
+        .overlay(alignment: .top) {
+            FarlinkStatusBanner(text: state.loading
+                ? (state.connectionUnconfirmed ? "正在连接 Farlink…" : "正在同步信息…")
+                : (state.sessions.isEmpty ? nil : state.error), busy: state.loading)
+        }
         .task(id: scenePhase) {
             guard scenePhase == .active else { return }
             while !Task.isCancelled {
@@ -499,13 +505,16 @@ struct WorkspaceSettings: View {
                     Label("账户", image: "OpenAIUser")
                 }
             }
-            Section("连接") {
+            Section("连接与通知") {
                 NavigationLink(value: WorkspaceDestination.devices) {
                     LabeledContent {
                         Text(state.devices.isEmpty ? "未配对" : state.devices.contains(where: \.online) ? "在线" : "离线")
                     } label: {
                         Label("设备", image: "OpenAIDesktop")
                     }
+                }
+                NavigationLink(value: WorkspaceDestination.notifications) {
+                    Label("通知", systemImage: "bell")
                 }
             }
             Section("外观与存储") {
@@ -539,6 +548,83 @@ struct WorkspaceSettings: View {
         .navigationTitle("设置")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
+    }
+}
+
+struct FarlinkStatusBanner: View {
+    let text: String?
+    var busy = false
+    @AppStorage("farlink.inAppBanners") private var enabled = true
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @State private var visibleText: String?
+    @State private var visibleBusy = false
+
+    var body: some View {
+        Group {
+            if enabled, let visibleText {
+                HStack(spacing: 10) {
+                    if visibleBusy {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image("OpenAIInfoCircle").resizable().scaledToFit().frame(width: 18, height: 18)
+                    }
+                    Text(visibleText).font(.subheadline.weight(.medium)).lineLimit(2)
+                    Spacer(minLength: 4)
+                    Button { self.visibleText = nil } label: {
+                        Image("OpenAIX").resizable().scaledToFit().frame(width: 12, height: 12)
+                            .frame(width: 32, height: 32)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("关闭提示")
+                }
+                .padding(.leading, 14)
+                .padding(.trailing, 7)
+                .padding(.vertical, 5)
+                .background {
+                    let shape = RoundedRectangle(cornerRadius: 20)
+                    if reduceTransparency {
+                        shape.fill(Color(uiColor: .secondarySystemGroupedBackground))
+                    } else {
+                        shape.fill(Color(uiColor: .systemBackground).opacity(0.7))
+                            .glassEffect(.regular, in: shape)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .transition(reduceMotion ? .opacity : .offset(y: -24).combined(with: .opacity))
+                .accessibilityElement(children: .contain)
+            }
+        }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: visibleText)
+        .task(id: text) {
+            guard let text else { visibleText = nil; return }
+            if busy {
+                do { try await Task.sleep(for: .milliseconds(450)) } catch { return }
+            }
+            guard !Task.isCancelled else { return }
+            visibleBusy = busy
+            visibleText = text
+        }
+    }
+}
+
+struct FarlinkNotificationSettings: View {
+    @AppStorage("farlink.inAppBanners") private var bannersEnabled = true
+
+    var body: some View {
+        Form {
+            Section("应用内") {
+                Toggle("状态横幅", isOn: $bannersEnabled)
+            }
+            Section {
+                LabeledContent("后台推送", value: "当前签名不可用")
+            } footer: {
+                Text("后台通知需要启用 Apple 推送通知能力的签名。")
+            }
+        }
+        .navigationTitle("通知")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
