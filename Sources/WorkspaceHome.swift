@@ -43,6 +43,7 @@ private enum WorkspaceDestination: Hashable {
     case session(device: String, entry: WorkspaceSession)
 }
 @MainActor @Observable final class WorkspaceState {
+    func historyScopes(_ account: String) -> [ChatDiskCache.Scope] { [] }
     var devices: [WorkspaceDevice] = []
     var selected: String?
     var sessions: [WorkspaceSession] = []
@@ -173,7 +174,7 @@ struct WorkspaceHome: View {
             case .account: AccountHome(account: account, flow: flow)
             case .devices: WorkspaceDevicesPage(state: state, flow: flow)
             case .appearance: WorkspaceAppearance()
-            case .historyCache: WorkspaceHistoryCache(accountID: account.id)
+            case .historyCache: WorkspaceHistoryCache(accountID: account.id, scopes: state.historyScopes(account.id))
             case .notifications: FarlinkNotificationSettings()
             case .search:
                 WorkspaceSearch(sessions: state.sessions, device: state.selected, accountID: account.id) { device, session in
@@ -208,10 +209,9 @@ private struct WorkspaceDashboard: View {
     @State private var projectsExpanded = false
     @State private var recentExpanded = true
     @State private var expandedProjects: Set<String> = []
-    @State private var choosingProject = false
+    @State private var creation: WorkspaceCreation?
+    @State private var nextCreation: WorkspaceCreation?
     @State private var creatingSession = false
-    @State private var createdSession: WorkspaceSession?
-    @State private var createdOn: String?
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var renaming: WorkspaceSession?
@@ -225,9 +225,15 @@ private struct WorkspaceDashboard: View {
         self.flow = flow
         self.openSession = openSession
         #if CHAT_CAPTURE
-        if ProcessInfo.processInfo.environment["FARLINK_CHAT_CAPTURE"] == "projects-home" {
+        switch ProcessInfo.processInfo.environment["FARLINK_CHAT_CAPTURE"] {
+        case "new-menu": _creation = State(initialValue: .menu)
+        case "new-chat": _creation = State(initialValue: .chat)
+        case "new-projects": _creation = State(initialValue: .projects)
+        case "new-folder": _creation = State(initialValue: .folders)
+        case "projects-home":
             _projectsExpanded = State(initialValue: true)
             _expandedProjects = State(initialValue: ["fixture-project"])
+        default: break
         }
         #endif
     }
@@ -266,14 +272,14 @@ private struct WorkspaceDashboard: View {
             }
             .sharedBackgroundVisibility(.hidden)
             ToolbarItemGroup(placement: .topBarTrailing) {
-                Button { choosingProject = true } label: {
-                    Label("新会话", systemImage: "plus")
+                Button { creation = .menu } label: {
+                    Image("OpenAIHomePlus").resizable().scaledToFit().frame(width: 24, height: 24)
+                        .accessibilityLabel("新建")
                 }
-                .disabled(projectChoices.isEmpty || state.connectionUnconfirmed || state.device?.online != true || creatingSession)
+                .disabled(state.connectionUnconfirmed || state.device?.online != true || creatingSession)
                 NavigationLink(value: WorkspaceDestination.search) {
                     Label("搜索", image: "OpenAISearch")
                 }
-                .disabled(state.sessions.isEmpty)
             }
         }
         .refreshable { await state.refresh(flow) }
@@ -304,20 +310,76 @@ private struct WorkspaceDashboard: View {
         .alert("无法更新聊天", isPresented: Binding(get: { actionError != nil }, set: { if !$0 { actionError = nil } })) {
             Button("确定", role: .cancel) {}
         } message: { Text(actionError ?? "") }
-        .confirmationDialog("为新会话选择项目", isPresented: $choosingProject, titleVisibility: .visible) {
-            ForEach(projectChoices, id: \.id) { project in
-                Button(project.name) { Task { await createSession(in: project) } }
+        .sheet(item: $creation, onDismiss: {
+            if let next = nextCreation { nextCreation = nil; creation = next }
+        }) { step in
+            switch step {
+            case .menu:
+                creationSheet("新建") {
+                    creationRow("新建对话", icon: "OpenAIChat") { advance(to: .chat) }
+                    creationRow("新建项目", icon: "OpenAIFolder") { advance(to: .folders) }
+                }
+            case .chat:
+                creationSheet("新建对话") {
+                    creationRow("在默认工作区新建", icon: "OpenAIDesktop") { submitCreation(["projectId": "default"]) }
+                    creationRow("在现有项目新建", icon: "OpenAIFolder") { advance(to: .projects) }
+                }
+            case .projects:
+                NavigationStack {
+                    List {
+                        ForEach(projectChoices, id: \.id) { project in
+                            creationRow(project.name, icon: "OpenAIFolder") { submitCreation(["projectId": project.id]) }
+                        }
+                    }
+                    .overlay {
+                        if projectChoices.isEmpty { ContentUnavailableView("暂无项目", image: "OpenAIFolder") }
+                    }
+                    .navigationTitle("选择项目")
+                    .navigationBarTitleDisplayMode(.inline)
+                }
+                .presentationDetents([.medium, .large])
+            case .folders:
+                NavigationStack {
+                    WorkspaceFolderPicker(folder: nil, load: loadProjectFolders, create: submitCreation)
+                        .navigationDestination(for: WorkspaceProjectFolder.self) { folder in
+                            WorkspaceFolderPicker(folder: folder, load: loadProjectFolders, create: submitCreation)
+                        }
+                }
+                .presentationDetents([.large])
             }
-        }
-        .navigationDestination(item: $createdSession) { entry in
-            if let createdOn { WorkspaceChat(device: createdOn, session: entry, flow: flow, openSession: openSession) }
         }
     }
 
-    private func createSession(in project: WorkspaceSession.Project) async {
+    private func advance(to next: WorkspaceCreation) {
+        nextCreation = next
+        creation = nil
+    }
+
+    private func creationSheet<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        NavigationStack {
+            List(content: content).navigationTitle(title).navigationBarTitleDisplayMode(.inline)
+        }
+        .presentationDetents([.height(220), .medium])
+        .presentationDragIndicator(.visible)
+    }
+
+    private func creationRow(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) { Label(title, image: icon).frame(maxWidth: .infinity, alignment: .leading) }
+    }
+
+    private func submitCreation(_ params: [String: String]) {
+        creation = nil
+        Task { await createSession(params) }
+    }
+
+    private func loadProjectFolders(_ params: [String: String]) async throws -> WorkspaceFolderReply {
+        let entries = params["folderId"] == nil ? ["默认工作区", "设计资料", "示例项目"] : ["子项目", "交互原型"]
+        return .init(folders: entries.enumerated().map { .init(id: "fixture-folder-" + String($0.offset), name: $0.element) })
+    }
+
+    private func createSession(_ params: [String: String]) async {
         guard let device = state.device else { return }
-        createdOn = device.id
-        createdSession = .init(id: UUID().uuidString, title: "新会话", draft: false, archived: false, project: project)
+        openSession(device.id, .init(id: "fixture-new", title: "新会话", draft: true, archived: false, project: nil))
     }
 
     private func catalog(_ device: WorkspaceDevice) -> some View {
@@ -649,55 +711,109 @@ enum WorkspaceColorScheme: String, CaseIterable {
     }
 }
 
-private struct WorkspaceAppearance: View {
+struct WorkspaceAppearance: View {
     @AppStorage("farlink.colorScheme") private var selection: WorkspaceColorScheme = .system
+    @State private var alternateName: String?
+    @State private var switching = false
+    @State private var iconError = false
+
+    private enum Icon: String, CaseIterable, Identifiable {
+        case cyan, white, black
+        var id: Self { self }
+        var title: String { self == .cyan ? "青色" : self == .white ? "白色" : "黑色" }
+        var asset: String { "FarlinkIcon" + rawValue.capitalized }
+        var alternate: String? { self == .cyan ? nil : "AppIcon" + rawValue.capitalized }
+    }
 
     var body: some View {
         Form {
-            Picker("外观", selection: $selection) {
-                ForEach(WorkspaceColorScheme.allCases, id: \.self) { choice in
-                    Text(choice.title).tag(choice)
+            Section("外观") {
+                Picker("外观", selection: $selection) {
+                    ForEach(WorkspaceColorScheme.allCases, id: \.self) { choice in
+                        Text(choice.title).tag(choice)
+                    }
+                }.pickerStyle(.inline).labelsHidden()
+            }
+            Section("App 图标") {
+                ForEach(Icon.allCases) { icon in
+                    Button { changeIcon(icon) } label: {
+                        HStack(spacing: 12) {
+                            Image(icon.asset).resizable().scaledToFit().frame(width: 36, height: 36)
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                                .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(.primary.opacity(0.1)) }
+                            Text(icon.title)
+                            Spacer()
+                            if icon.alternate == alternateName { Image("OpenAICheck").foregroundStyle(FarlinkTheme.action) }
+                        }
+                        .foregroundStyle(.primary)
+                    }
+                    .disabled(switching)
+                    .accessibilityAddTraits(icon.alternate == alternateName ? .isSelected : [])
                 }
             }
-            .pickerStyle(.inline)
-            .labelsHidden()
         }
         .navigationTitle("外观")
         .navigationBarTitleDisplayMode(.inline)
+        .onAppear { alternateName = UIApplication.shared.alternateIconName }
+        .alert("无法切换 App 图标", isPresented: $iconError) { Button("确定", role: .cancel) {} }
+    }
+
+    private func changeIcon(_ icon: Icon) {
+        guard icon.alternate != alternateName else { return }
+        guard UIApplication.shared.supportsAlternateIcons else { iconError = true; return }
+        switching = true
+        Task {
+            do { try await UIApplication.shared.setAlternateIconName(icon.alternate) }
+            catch { iconError = true }
+            alternateName = UIApplication.shared.alternateIconName
+            switching = false
+        }
     }
 }
 
-private struct WorkspaceHistoryCache: View {
+struct WorkspaceHistoryCache: View {
     let accountID: String
-    @State private var bytes: Int?
-    @State private var confirming = false
+    let scopes: [ChatDiskCache.Scope]
+    @State private var usage: [WorkspaceCacheKind: Int] = [:]
+    @State private var selected: WorkspaceCacheKind?
+    @State private var deleting = false
     @State private var failed = false
 
     var body: some View {
         Form {
             Section {
-                LabeledContent("已缓存的聊天历史") {
-                    if let bytes { Text(Int64(bytes).formatted(.byteCount(style: .file))) }
-                    else { ProgressView() }
+                ForEach(WorkspaceCacheKind.allCases) { kind in
+                    Button { selected = kind } label: {
+                        LabeledContent(kind.title) {
+                            if let bytes = usage[kind] { Text(Int64(bytes).formatted(.byteCount(style: .file))) }
+                            else { ProgressView() }
+                        }
+                    }
+                    .disabled(deleting || (usage[kind] ?? 0) == 0)
                 }
-                Button("清理聊天历史缓存", role: .destructive) { confirming = true }
-                    .disabled((bytes ?? 0) == 0)
                 if failed { Text("部分缓存未清理，请重试。").foregroundStyle(.secondary) }
             } footer: {
-                Text("清理后会在打开聊天时向电脑重新读取历史。草稿和附件会保留。")
+                Text("点选要清理的类别。电脑上的聊天、草稿及待发送附件会保留。")
             }
         }
         .navigationTitle("聊天历史缓存")
         .navigationBarTitleDisplayMode(.inline)
-        .task { bytes = await ChatDiskCache.shared.historyBytes(account: accountID) }
-        .confirmationDialog("清理这台手机上的聊天历史缓存？", isPresented: $confirming, titleVisibility: .visible) {
-            Button("清理", role: .destructive) {
+        .task { await refresh() }
+        .confirmationDialog("清理缓存？", isPresented: Binding(get: { selected != nil }, set: { if !$0 { selected = nil } }),
+                            titleVisibility: .visible, presenting: selected) { kind in
+            Button("清理" + kind.title, role: .destructive) {
+                deleting = true
                 Task {
-                    failed = !(await ChatDiskCache.shared.clearHistory(account: accountID))
-                    bytes = await ChatDiskCache.shared.historyBytes(account: accountID)
+                    failed = !(await ChatDiskCache.shared.clear(kind, account: accountID, scopes: scopes))
+                    await refresh()
+                    deleting = false
                 }
             }
         }
+    }
+
+    private func refresh() async {
+        usage = await ChatDiskCache.shared.cacheUsage(account: accountID, scopes: scopes)
     }
 }
 
@@ -916,43 +1032,197 @@ struct WorkspaceDevicesPage: View {
 }
 
 private struct WorkspaceSearch<MenuActions: View>: View {
+    private enum Category: String, CaseIterable, Identifiable {
+        case all = "全部", chat = "聊天", page = "页面", image = "图像", document = "文档", project = "项目"
+        var id: Self { self }
+    }
+
     let sessions: [WorkspaceSession]
     let device: String?
     let accountID: String
     @ViewBuilder let menuActions: (String, WorkspaceSession) -> MenuActions
+    @Environment(\.dismiss) private var dismiss
+    @FocusState private var focused: Bool
     @State private var query = ""
-    @State private var contentMatches: Set<String> = []
-    @State private var matchedQuery = ""
+    @State private var category = Category.all
+    @State private var hits: [WorkspaceCachedHit] = []
+    @State private var matchedQuery: String?
+    @State private var selectedProject: WorkspaceSession.Project?
 
     private var term: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var shownHits: [WorkspaceCachedHit] { matchedQuery == term ? hits : [] }
 
     var body: some View {
-        List {
-            if let device {
-                ForEach(sessions.filter {
-                    term.isEmpty || $0.title.localizedCaseInsensitiveContains(term) ||
-                        $0.project?.name.localizedCaseInsensitiveContains(term) == true ||
-                        (matchedQuery == term && contentMatches.contains($0.id))
-                }) { session in
-                    NavigationLink(session.title, value: WorkspaceDestination.session(device: device, entry: session))
-                        .contextMenu { menuActions(device, session) }
+        VStack(spacing: 12) {
+            categories
+            ScrollView {
+                LazyVStack(spacing: 16) {
+                    if let device {
+                        let ordered = sessions.sorted { ($0.updatedAt ?? 0) > ($1.updatedAt ?? 0) }
+                        let byChat = Dictionary(ordered.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                        let chatHits = Dictionary(shownHits.filter { $0.kind == "chat" }.map { ($0.chat, $0.snippet) },
+                                                  uniquingKeysWith: { first, _ in first })
+                        if let project = selectedProject {
+                            Button { selectedProject = nil } label: { row(project.name, detail: "返回搜索结果", icon: "OpenAIFolderOpen") }.buttonStyle(.plain)
+                            ForEach(ordered.filter { $0.project?.id == project.id }) { chat in
+                                chatRow(chat, device: device, snippet: chatHits[chat.id] ?? "")
+                            }
+                        } else if category == .all || category == .chat {
+                            ForEach(ordered.filter { matches($0.title) || chatHits[$0.id] != nil }) { session in
+                                chatRow(session, device: device, snippet: chatHits[session.id] ?? session.project?.name ?? "")
+                            }
+                        }
+                        if selectedProject == nil && (category == .all || category == .project) {
+                            let projects = Dictionary(ordered.compactMap(\.project).map { ($0.id, $0) },
+                                                      uniquingKeysWith: { first, _ in first })
+                            ForEach(projects.values.filter { matches($0.name) }.sorted { $0.name < $1.name }, id: \.id) { project in
+                                Button { focused = false; selectedProject = project } label: {
+                                    row(project.name, detail: "项目", icon: "OpenAIFolder")
+                                }.buttonStyle(.plain)
+                            }
+                        }
+                        ForEach(shownHits.filter { item in
+                            selectedProject == nil && item.kind != "chat" && (category == .all ||
+                                (category == .page && item.kind == "page") ||
+                                (category == .image && item.kind == "image") ||
+                                (category == .document && item.kind == "document"))
+                        }) { hit in
+                            if let url = hit.url {
+                                Link(destination: url) { row(hit.title, detail: hit.snippet, icon: "OpenAIFile") }
+                            } else if let chat = byChat[hit.chat] {
+                                NavigationLink(value: WorkspaceDestination.session(device: device, entry: chat)) {
+                                    row(hit.title, detail: hit.snippet,
+                                        icon: hit.kind == "image" ? "OpenAIImageSquare" : "OpenAIFile", preview: hit.preview)
+                                }.buttonStyle(.plain)
+                            }
+                        }
+                    }
                 }
+                .padding(.horizontal, 16)
+                .padding(.top, 5)
+                .padding(.bottom, 8)
+                .frame(maxWidth: 760)
+                .frame(maxWidth: .infinity)
             }
+            .scrollDismissesKeyboard(.interactively)
         }
-        .searchable(text: $query, prompt: "搜索标题或已缓存的消息")
-        .task(id: term) {
+        .background(Color(uiColor: .systemBackground))
+        .safeAreaInset(edge: .bottom, spacing: 0) { searchDock }
+        .toolbar(.hidden, for: .navigationBar)
+        .toolbar(.hidden, for: .tabBar)
+        .task {
+            #if CHAT_CAPTURE
+            if ProcessInfo.processInfo.environment["FARLINK_CHAT_CAPTURE"] == "search-closed" {
+                category = .chat
+                query = "验收"
+                return
+            }
+            #endif
+            focused = true
+        }
+        .task(id: SearchInput(device: device, query: term, chats: sessions.map(\.id))) {
+            guard let device else { return }
             let value = term
-            guard !value.isEmpty, let device else { return }
-            do { try await Task.sleep(for: .milliseconds(220)) } catch { return }
-            let matches = await ChatDiskCache.shared.searchHistory(value, account: accountID, device: device, chats: sessions.map(\.id))
+            do { try await Task.sleep(for: .milliseconds(160)) } catch { return }
+            let chats = sessions.sorted { ($0.updatedAt ?? 0) > ($1.updatedAt ?? 0) }.map(\.id)
+            let results = await ChatDiskCache.shared.searchContent(value, account: accountID, device: device, chats: chats)
             guard !Task.isCancelled else { return }
-            contentMatches = matches
+            hits = results
             matchedQuery = value
         }
-        .navigationTitle("搜索")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar(.visible, for: .navigationBar)
-        .toolbar(.hidden, for: .tabBar)
+    }
+
+    private struct SearchInput: Equatable { let device: String?; let query: String; let chats: [String] }
+
+    private var categories: some View {
+        ScrollViewReader { scroll in
+            ScrollView(.horizontal) {
+                HStack(spacing: 8) {
+                    ForEach(Category.allCases) { item in
+                        Button {
+                            category = item
+                            selectedProject = nil
+                            withAnimation(.easeInOut(duration: 0.2)) { scroll.scrollTo(item, anchor: .center) }
+                        } label: {
+                            Text(item.rawValue)
+                                .font(.system(size: 19, weight: .semibold))
+                                .foregroundStyle(category == item ? .primary : .secondary)
+                                .padding(.horizontal, 16)
+                                .frame(height: 45)
+                                .background(category == item ? Color.primary.opacity(0.055) : .clear, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(category == item ? .isSelected : [])
+                        .id(item)
+                    }
+                }.padding(.horizontal, 16)
+            }
+            .scrollIndicators(.hidden)
+            .onAppear { if category != .all { scroll.scrollTo(category, anchor: .leading) } }
+        }.padding(.top, 10)
+    }
+
+    private var searchDock: some View {
+        HStack(spacing: 12) {
+            HStack(spacing: 12) {
+                Image("OpenAISearch").resizable().scaledToFit().frame(width: 23, height: 23)
+                TextField("搜索", text: $query).font(.system(size: 20))
+                    .focused($focused).submitLabel(.search).onSubmit { focused = false }
+                if !query.isEmpty {
+                    Button { query = "" } label: {
+                        Image("OpenAIX").resizable().scaledToFit().frame(width: 15, height: 15)
+                            .foregroundStyle(.white).frame(width: 25, height: 25)
+                            .background(Color(white: 0.36), in: Circle()).frame(width: 38, height: 44)
+                    }.buttonStyle(.plain).accessibilityLabel("清除搜索文字")
+                }
+            }
+            .padding(.leading, 13).padding(.trailing, 5).frame(height: 50)
+            .glassEffect(.regular, in: Capsule())
+            .simultaneousGesture(DragGesture(minimumDistance: 18).onEnded {
+                if $0.translation.height > 23 && abs($0.translation.width) < $0.translation.height { focused = false }
+            })
+            Button { focused = false; dismiss() } label: {
+                Image("OpenAIX").resizable().scaledToFit().frame(width: 26, height: 26)
+                    .frame(width: 50, height: 50)
+            }
+            .buttonStyle(.plain)
+            .glassEffect(.regular.interactive(), in: Circle())
+            .accessibilityLabel("退出搜索")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .frame(maxWidth: 760)
+    }
+
+    private func matches(_ text: String) -> Bool { term.isEmpty || text.localizedCaseInsensitiveContains(term) }
+
+    private func chatRow(_ chat: WorkspaceSession, device: String, snippet: String) -> some View {
+        NavigationLink(value: WorkspaceDestination.session(device: device, entry: chat)) {
+            row(chat.title, detail: snippet, icon: "OpenAIChat")
+        }.buttonStyle(.plain).contextMenu { menuActions(device, chat) }
+    }
+
+    private func row(_ title: String, detail: String, icon: String, preview: Data? = nil) -> some View {
+        HStack(spacing: 16) {
+            Group {
+                if let preview, let bitmap = UIImage(data: preview) {
+                    Image(uiImage: bitmap).resizable().scaledToFill()
+                } else {
+                    Image(icon).resizable().scaledToFit().padding(10)
+                }
+            }
+            .frame(width: 48, height: 48)
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(.primary.opacity(0.11)) }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.system(size: 20))
+                if !detail.isEmpty { Text(detail).font(.system(size: 16)).foregroundStyle(.secondary) }
+            }
+            .lineLimit(1)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .foregroundStyle(.primary)
+        .contentShape(Rectangle())
     }
 }
 
@@ -989,6 +1259,81 @@ struct WorkspaceOfflineCapture: View {
             var updated = entries
             updated[1].updatedAt = 901
             state.applyCatalog(updated, device: "fixture-device")
+        }
+    }
+}
+
+private enum WorkspaceCreation: String, Identifiable {
+    case menu, chat, projects, folders
+    var id: Self { self }
+}
+
+private struct WorkspaceProjectFolder: Codable, Hashable, Identifiable, Sendable {
+    let id: String
+    let name: String
+}
+
+private struct WorkspaceFolderReply: Codable, Sendable {
+    let folders: [WorkspaceProjectFolder]
+    var next: String? = nil
+}
+
+private struct WorkspaceFolderPicker: View {
+    let folder: WorkspaceProjectFolder?
+    let load: ([String: String]) async throws -> WorkspaceFolderReply
+    let create: ([String: String]) -> Void
+    @State private var folders: [WorkspaceProjectFolder] = []
+    @State private var next: String?
+    @State private var loading = true
+    @State private var failed = false
+    @State private var name = ""
+
+    var body: some View {
+        List {
+            if let folder {
+                Section {
+                    TextField("项目名称", text: $name, prompt: Text(folder.name)).submitLabel(.done)
+                    Button("在此新建项目和对话") {
+                        var params = ["folderId": folder.id]
+                        let label = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !label.isEmpty { params["name"] = label }
+                        create(params)
+                    }.disabled(name.count > 120 || failed)
+                }
+            }
+            Section(folder == nil ? "可访问的位置" : "子文件夹") {
+                ForEach(folders) { child in
+                    NavigationLink(value: child) { Label(child.name, image: "OpenAIFolder") }
+                }
+                if loading { ProgressView() }
+                else if failed {
+                    Button("重试") { Task { await fetch() } }
+                } else if let next {
+                    Button("显示更多") { Task { await fetch(next) } }
+                } else if folders.isEmpty {
+                    Text(folder == nil ? "请在电脑的 Farlink 里授权项目位置。" : "没有子文件夹").foregroundStyle(.secondary)
+                }
+            }
+        }
+        .navigationTitle(folder?.name ?? "选择 Windows 文件夹")
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await fetch() }
+    }
+
+    private func fetch(_ offset: String? = nil) async {
+        loading = true
+        defer { loading = false }
+        var params: [String: String] = [:]
+        if let folder { params["folderId"] = folder.id }
+        if let offset { params["offset"] = offset }
+        do {
+            let result = try await load(params)
+            guard !Task.isCancelled else { return }
+            folders = offset == nil ? result.folders : folders + result.folders
+            next = result.next
+            failed = false
+        } catch {
+            if !Task.isCancelled { failed = true }
         }
     }
 }

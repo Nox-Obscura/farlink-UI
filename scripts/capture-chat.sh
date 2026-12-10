@@ -15,7 +15,7 @@ mkdir -p "$app" "$out"
 sdk="$(xcrun --sdk iphonesimulator --show-sdk-path)"
 xcrun --sdk iphonesimulator swiftc -D CHAT_CAPTURE -swift-version 6 -module-name Farlink -sdk "$sdk" \
     -target "$(uname -m)-apple-ios26.0-simulator" -parse-as-library Sources/*.swift -o "$app/Farlink"
-xcrun --sdk iphonesimulator actool Assets.xcassets --compile "$app" --app-icon AppIcon \
+xcrun --sdk iphonesimulator actool Assets.xcassets --compile "$app" --app-icon AppIcon --alternate-app-icon AppIconWhite --alternate-app-icon AppIconBlack \
     --platform iphonesimulator --minimum-deployment-target 26.0 --target-device iphone \
     --output-partial-info-plist "$work/asset-info.plist"
 cp Info.plist "$app/Info.plist"

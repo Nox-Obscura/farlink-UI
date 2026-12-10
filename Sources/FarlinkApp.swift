@@ -26,9 +26,14 @@ import SwiftUI
             ]
         }
         return NavigationStack {
-            if ["offline-home", "offline-search", "live-home", "projects-home"].contains(fixture) {
-                WorkspaceOfflineCapture(flow: flow, showSearch: fixture == "offline-search",
-                                        isOnline: fixture == "live-home" || fixture == "projects-home")
+            if ["offline-home", "offline-search", "search-closed", "live-home", "projects-home",
+                "new-menu", "new-chat", "new-projects", "new-folder"].contains(fixture) {
+                WorkspaceOfflineCapture(flow: flow, showSearch: fixture == "offline-search" || fixture == "search-closed",
+                                        isOnline: fixture == "live-home" || fixture == "projects-home" || fixture?.hasPrefix("new-") == true)
+            } else if fixture == "app-icons" {
+                WorkspaceAppearance()
+            } else if fixture == "history-cache" {
+                WorkspaceHistoryCache(accountID: "fixture", scopes: [])
             } else if fixture == "devices" {
                 WorkspaceDevicesPage(state: state, flow: flow)
             } else if fixture == "settings" {

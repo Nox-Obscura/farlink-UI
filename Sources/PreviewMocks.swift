@@ -75,4 +75,17 @@ actor ChatDiskCache {
     func searchHistory(_ query: String, account: String, device: String, chats: [String]) -> Set<String> {
         query.contains("验收") ? Set(chats.prefix(1)) : []
     }
+    func searchContent(_ query: String, account: String, device: String, chats: [String]) -> [WorkspaceCachedHit] {
+        guard let chat = chats.first else { return [] }
+        return [
+            .init(id: "mock-chat", chat: chat, kind: "chat", title: "", snippet: "验收记录中的阅读位置和截图对照"),
+            .init(id: "mock-image", chat: chat, kind: "image", title: "界面验收截图.png", snippet: "图像"),
+            .init(id: "mock-document", chat: chat, kind: "document", title: "验收报告.pdf", snippet: "文档"),
+            .init(id: "mock-page", chat: chat, kind: "page", title: "示例页面", snippet: "验收参考"),
+        ]
+    }
+    func cacheUsage(account: String, scopes: [Scope]) -> [WorkspaceCacheKind: Int] {
+        [.history: 2_510_000, .images: 5_200_000, .files: 640_000]
+    }
+    func clear(_ kind: WorkspaceCacheKind, account: String, scopes: [Scope]) -> Bool { true }
 }
