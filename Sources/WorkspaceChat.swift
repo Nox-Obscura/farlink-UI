@@ -759,7 +759,7 @@ private final class ChatScrollTrace: NSObject {
         guard let window = scroll?.window else { throw CocoaError(.fileWriteUnknown) }
         recording = try ChatReplayRecording(window: window, file: file)
         let link = CADisplayLink(target: self, selector: #selector(sample))
-        link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 30)
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
         link.add(to: .main, forMode: .common)
         displayLink = link
     }
@@ -841,9 +841,7 @@ private final class ChatReplayRecording {
         if let context {
             context.translateBy(x: 0, y: size.height)
             context.scaleBy(x: 1, y: -1)
-            UIGraphicsPushContext(context)
-            window.drawHierarchy(in: CGRect(origin: .zero, size: size), afterScreenUpdates: false)
-            UIGraphicsPopContext()
+            (window.layer.presentation() ?? window.layer).render(in: context)
         }
         CVPixelBufferUnlockBaseAddress(buffer, [])
         guard context != nil else { return }
@@ -2108,8 +2106,8 @@ struct WorkspaceChat: View {
         .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.01) { visible in
             visibleTurns = visible
         }
-        .onScrollGeometryChange(for: Bool.self) { Self.isAtBottom($0) } action: { _, value in
-            atBottom = value
+        .onScrollGeometryChange(for: ScrollGeometry.self) { $0 } action: { _, geometry in
+            updateBottomState(geometry)
         }
         .onScrollPhaseChange { _, phase, context in
             switch phase {
@@ -2118,7 +2116,10 @@ struct WorkspaceChat: View {
                 followingLatest = false
             case .idle where userScrolling:
                 userScrolling = false
-                followingLatest = Self.isAtBottom(context.geometry)
+                updateBottomState(context.geometry)
+                followingLatest = atBottom
+            case .idle:
+                updateBottomState(context.geometry)
             default: break
             }
         }
@@ -2898,9 +2899,7 @@ struct WorkspaceChat: View {
     }
 
     private static func isAtBottom(_ geometry: ScrollGeometry) -> Bool {
-        let last = max(-geometry.contentInsets.top,
-                       geometry.contentSize.height + geometry.contentInsets.bottom - geometry.containerSize.height)
-        return geometry.contentOffset.y >= last - 2
+        geometry.visibleRect.maxY >= geometry.contentSize.height - 2
     }
 
     private func jumpToBottom() {
@@ -2911,6 +2910,15 @@ struct WorkspaceChat: View {
 
     private func requestScroll(to target: String, anchor: UnitPoint, animated: Bool = false) {
         scrollRequest = .init(target: target, anchor: anchor, animated: animated && !reduceMotion)
+    }
+
+    private func updateBottomState(_ geometry: ScrollGeometry) {
+        let measured = scrollDriver.scrollView.map { view in
+            let limit = max(-view.adjustedContentInset.top,
+                            view.contentSize.height + view.adjustedContentInset.bottom - view.bounds.height)
+            return view.contentOffset.y >= limit - 2
+        } ?? Self.isAtBottom(geometry)
+        if atBottom != measured { atBottom = measured }
     }
 
     private func mergingLatest(_ latest: [ChatTimelineRow], historyAvailable: Bool) -> [ChatTimelineRow] {

@@ -96,7 +96,7 @@ if [[ "$state" == dark-home ]]; then
             "$work/check-recording" "$out/scroll-replay.mp4" | tee "$out/scroll-replay-frames.txt" || frame_ok=false
             [[ "$(cat "$data/farlink-replay-done")" == passed && "$frame_ok" == true ]]
         else
-            for second in {1..30}; do
+            for second in {1..70}; do
                 if [[ -f "$data/farlink-reopen-done" ]]; then break; fi
                 sleep 1
             done

@@ -25,26 +25,30 @@ import SwiftUI
                 .init(id: "previous", name: "DEMO-STUDIO", online: false, expires: 1_899_000_000_000, platform: "Windows", authorizedVia: "iPhone"),
             ]
         }
-        return NavigationStack {
+        return Group {
             if fixture == "scroll-reopen" {
                 ChatReopenCapture(flow: flow)
-            } else if ["offline-home", "offline-search", "search-closed", "live-home", "projects-home",
-                "new-menu", "new-chat", "new-projects", "new-folder"].contains(fixture) {
-                WorkspaceOfflineCapture(flow: flow, showSearch: fixture == "offline-search" || fixture == "search-closed",
-                                        isOnline: fixture == "live-home" || fixture == "projects-home" || fixture?.hasPrefix("new-") == true)
-            } else if fixture == "app-icons" {
-                WorkspaceAppearance()
-            } else if fixture == "history-cache" {
-                WorkspaceHistoryCache(accountID: "fixture", scopes: [])
-            } else if fixture == "devices" {
-                WorkspaceDevicesPage(state: state, flow: flow)
-            } else if fixture == "settings" {
-                WorkspaceSettings(state: state, checkForUpdate: {})
-            } else if fixture == "notification-settings" {
-                FarlinkNotificationSettings()
             } else {
-                WorkspaceChat(device: "fixture-device", session: WorkspaceSession(id: "fixture-chat", title: "工作",
-                    draft: false, archived: false, project: nil), flow: flow)
+                NavigationStack {
+                    if ["offline-home", "offline-search", "search-closed", "live-home", "projects-home",
+                        "new-menu", "new-chat", "new-projects", "new-folder"].contains(fixture) {
+                        WorkspaceOfflineCapture(flow: flow, showSearch: fixture == "offline-search" || fixture == "search-closed",
+                                                isOnline: fixture == "live-home" || fixture == "projects-home" || fixture?.hasPrefix("new-") == true)
+                    } else if fixture == "app-icons" {
+                        WorkspaceAppearance()
+                    } else if fixture == "history-cache" {
+                        WorkspaceHistoryCache(accountID: "fixture", scopes: [])
+                    } else if fixture == "devices" {
+                        WorkspaceDevicesPage(state: state, flow: flow)
+                    } else if fixture == "settings" {
+                        WorkspaceSettings(state: state, checkForUpdate: {})
+                    } else if fixture == "notification-settings" {
+                        FarlinkNotificationSettings()
+                    } else {
+                        WorkspaceChat(device: "fixture-device", session: WorkspaceSession(id: "fixture-chat", title: "工作",
+                            draft: false, archived: false, project: nil), flow: flow)
+                    }
+                }
             }
         }
         .tint(FarlinkTheme.action)
