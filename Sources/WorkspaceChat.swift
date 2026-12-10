@@ -2128,7 +2128,9 @@ struct WorkspaceChat: View {
         let horizontalInset: CGFloat = width > 550 ? 28 : 16
         return ScrollViewReader { reader in
         ScrollView(.vertical) {
-            LazyVStack(alignment: .leading, spacing: 22) {
+            // LazyVStack estimates the offscreen height using visible rows. A
+            // long bubble changing height can move the entire scroll range.
+            VStack(alignment: .leading, spacing: 22) {
                 if let messages {
                     Color.clear.frame(height: 0).accessibilityHidden(true).id("chat-transcript-top")
                     historyHeader

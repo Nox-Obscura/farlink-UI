@@ -492,6 +492,7 @@ private struct WorkspaceDashboard: View {
                             .accessibilityHidden(true)
                     }
                     Text(title).foregroundStyle(isProject ? .primary : .secondary)
+                        .lineLimit(1).truncationMode(.tail)
                     Spacer(minLength: 8)
                     dashboardTrailing {
                         if isProject {
@@ -525,6 +526,7 @@ private struct WorkspaceDashboard: View {
         return NavigationLink(value: WorkspaceDestination.session(device: device, entry: session)) {
             HStack(spacing: 9) {
                 Text(session.title).foregroundStyle(.primary)
+                    .lineLimit(1).truncationMode(.tail)
                 Spacer(minLength: 8)
                 if preference.pinned {
                     Image("OpenAIPinFilled").resizable().scaledToFit().frame(width: 14, height: 14).foregroundStyle(.secondary)
