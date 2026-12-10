@@ -26,7 +26,9 @@ import SwiftUI
             ]
         }
         return NavigationStack {
-            if ["offline-home", "offline-search", "search-closed", "live-home", "projects-home",
+            if fixture == "scroll-reopen" {
+                ChatReopenCapture(flow: flow)
+            } else if ["offline-home", "offline-search", "search-closed", "live-home", "projects-home",
                 "new-menu", "new-chat", "new-projects", "new-folder"].contains(fixture) {
                 WorkspaceOfflineCapture(flow: flow, showSearch: fixture == "offline-search" || fixture == "search-closed",
                                         isOnline: fixture == "live-home" || fixture == "projects-home" || fixture?.hasPrefix("new-") == true)
@@ -46,5 +48,48 @@ import SwiftUI
             }
         }
         .tint(FarlinkTheme.action)
+        .overlay(alignment: .topTrailing) {
+            if fixture == "scroll-replay" {
+                TimelineView(.animation) { tick in
+                    Text(String(format: "%.3f", tick.date.timeIntervalSince1970.truncatingRemainder(dividingBy: 100)))
+                        .font(.system(size: 8).monospacedDigit()).foregroundStyle(.secondary)
+                        .padding(.trailing, 8).padding(.top, 2)
+                }.accessibilityHidden(true).allowsHitTesting(false)
+            }
+        }
+    }
+
+}
+struct ChatReopenCapture: View {
+    let flow: AuthFlow
+    @State private var path: [Int] = []
+
+    var body: some View {
+        NavigationStack(path: $path) {
+            Text("重复打开同一聊天")
+                .navigationDestination(for: Int.self) { _ in
+                    WorkspaceChat(device: "fixture-device", session: .init(id: "fixture-chat", title: "滚动回归",
+                        draft: false, archived: false, project: nil), flow: flow)
+                }
+        }
+        .task {
+            let tmp = URL.temporaryDirectory
+            let entry = tmp.appendingPathComponent("farlink-reopen-entry")
+            for index in 1...3 {
+                try? FileManager.default.removeItem(at: entry)
+                path = [index]
+                for _ in 0..<100 {
+                    if FileManager.default.fileExists(atPath: entry.path) { break }
+                    try? await Task.sleep(for: .milliseconds(80))
+                    if Task.isCancelled { return }
+                }
+                guard FileManager.default.fileExists(atPath: entry.path) else { return }
+                if index != 3 {
+                    path = []
+                    try? await Task.sleep(for: .milliseconds(450))
+                }
+            }
+            try? Data("passed: 3 entries".utf8).write(to: tmp.appendingPathComponent("farlink-reopen-done"))
+        }
     }
 }

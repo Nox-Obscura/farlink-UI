@@ -56,6 +56,42 @@ if [[ "$state" == dark-home ]]; then
     elif [[ "$state" != dark ]]; then
         xcrun simctl ui "$sim" appearance light
     fi
+    if [[ "$state" == scroll-replay || "$state" == scroll-reopen ]]; then
+        data="$(xcrun simctl get_app_container "$sim" "$bundle" data)/tmp"
+        rm -f "$data/farlink-replay-ready" "$data/farlink-replay-start" "$data/farlink-replay-done" "$data/farlink-reopen-done"
+        SIMCTL_CHILD_FARLINK_CHAT_CAPTURE="$fixture" xcrun simctl launch --console-pty --terminate-running-process "$sim" "$bundle" >"$out/$state-console.txt" 2>&1 &
+        if [[ "$state" == scroll-replay ]]; then
+            for second in {1..25}; do
+                if [[ -f "$data/farlink-replay-ready" ]]; then break; fi
+                sleep 1
+            done
+            test -f "$data/farlink-replay-ready"
+            xcrun simctl io "$sim" recordVideo --codec=h264 --force "$out/scroll-replay.mp4" >"$out/recordVideo.txt" 2>&1 &
+            recording_pid=$!
+            sleep 1
+            touch "$data/farlink-replay-start"
+            for second in {1..30}; do
+                if [[ -f "$data/farlink-replay-done" ]]; then break; fi
+                sleep 1
+            done
+            kill -INT "$recording_pid"
+            wait "$recording_pid" || true
+            cp "$data/scroll-replay.csv" "$data/scroll-replay.txt" "$out/"
+            cat "$out/scroll-replay.txt"
+            xcrun swiftc -parse-as-library scripts/check-recording.swift -o "$work/check-recording"
+            frame_ok=true
+            "$work/check-recording" "$out/scroll-replay.mp4" | tee "$out/scroll-replay-frames.txt" || frame_ok=false
+            [[ "$(cat "$data/farlink-replay-done")" == passed && "$frame_ok" == true ]]
+        else
+            for second in {1..30}; do
+                if [[ -f "$data/farlink-reopen-done" ]]; then break; fi
+                sleep 1
+            done
+            cp "$data/farlink-reopen-done" "$out/scroll-reopen.txt"
+        fi
+        xcrun simctl io "$sim" screenshot "$out/$state.png"
+        continue
+    fi
     file="$out/$state.png"
     captured=false
     for launch in 1 2; do

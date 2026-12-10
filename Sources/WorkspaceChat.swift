@@ -149,12 +149,21 @@ private struct ChatTurn: Identifiable {
 
     static func group(_ rows: [ChatTimelineRow]) -> [Self] {
         var result: [Self] = []
+        var turns: [String: Int] = [:]
+        var lastID: String?
         for row in rows {
-            let knownID = row.turnId.flatMap { $0.isEmpty ? nil : $0 }
-            if result.isEmpty || (knownID.map { $0 != result.last?.id } ?? (row.kind == "user")) {
-                result.append(Self(id: knownID ?? row.id))
+            let explicit = row.turnId.flatMap { $0.isEmpty ? nil : $0 }
+            let id = explicit ?? (row.kind == "user" ? row.id : lastID ?? row.id)
+            let index: Int
+            if let existing = turns[id] {
+                index = existing
+            } else {
+                index = result.count
+                turns[id] = index
+                result.append(.init(id: id))
             }
-            result[result.count - 1].rows.append(row)
+            result[index].rows.append(row)
+            lastID = id
         }
         return result
     }
@@ -683,44 +692,16 @@ private struct ChatLayoutChangeKey: EnvironmentKey {
     static let defaultValue: @MainActor (() -> Void) -> Void = { $0() }
 }
 
+private struct ChatScrollRequest: Equatable {
+    let target: String
+    let anchor: UnitPoint
+    let animated: Bool
+    private let id = UUID()
+}
+
 @MainActor
 private final class ChatScrollDriver {
     weak var scrollView: UIScrollView?
-    private var layoutRevision = 0
-
-    func restoreHorizontalInset() {
-        DispatchQueue.main.async { [weak self] in
-            guard let view = self?.scrollView else { return }
-            let offset = view.contentOffset
-            let left = -view.adjustedContentInset.left
-            guard abs(offset.x - left) > 0.5 else { return }
-            view.setContentOffset(CGPoint(x: left, y: offset.y), animated: false)
-        }
-    }
-
-    func preserve(_ change: () -> Void, duration: Double?) {
-        let previous = scrollView?.contentOffset
-        layoutRevision += 1
-        let revision = layoutRevision
-        withAnimation(duration.map { .easeInOut(duration: $0) }) {
-            change()
-        } completion: { [weak self] in
-            guard let self, revision == layoutRevision, let previous,
-                  let view = scrollView, !view.isTracking, !view.isDragging, !view.isDecelerating else { return }
-            let inset = view.adjustedContentInset
-            let last = max(-inset.top, view.contentSize.height - view.bounds.height + inset.bottom)
-            let y = min(max(previous.y, -inset.top), last)
-            if abs(view.contentOffset.y - y) > 1 {
-                view.setContentOffset(CGPoint(x: -inset.left, y: y), animated: false)
-            }
-        }
-    }
-
-    func interruptMomentum() {
-        layoutRevision += 1
-        guard let scrollView, scrollView.isDecelerating else { return }
-        scrollView.setContentOffset(scrollView.contentOffset, animated: false)
-    }
 }
 
 private struct ChatScrollProbe: UIViewRepresentable {
@@ -751,6 +732,64 @@ private struct ChatScrollProbe: UIViewRepresentable {
                 current = view.superview
             }
         }
+    }
+}
+
+@MainActor
+private final class ChatScrollTrace: NSObject {
+    weak var scroll: UIScrollView?
+    var phase = ""
+    var readingY: CGFloat?
+    private var displayLink: CADisplayLink?
+    private var samples = ["time,phase,x,y,bottom,height,rangeGap"]
+    private var invalid = 0
+    private var shifted = 0
+    private var unstable = 0
+    private var pinSamples = 0
+    private var pinMisses = 0
+
+    init(scroll: UIScrollView) { self.scroll = scroll }
+    static func bottom(_ scroll: UIScrollView) -> CGFloat {
+        max(-scroll.adjustedContentInset.top, scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.bounds.height)
+    }
+
+    func begin(_ phase: String) {
+        self.phase = phase
+        let link = CADisplayLink(target: self, selector: #selector(sample))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+        link.add(to: .main, forMode: .common)
+        displayLink = link
+    }
+
+    func stop() { displayLink?.invalidate(); displayLink = nil }
+
+    @objc private func sample(_ link: CADisplayLink) {
+        guard let scroll else { invalid += 1; return }
+        let x = scroll.contentOffset.x + scroll.adjustedContentInset.left
+        let y = scroll.contentOffset.y
+        let last = Self.bottom(scroll)
+        let floor = -scroll.adjustedContentInset.top
+        let gap = last - y
+        samples.append("\(link.timestamp),\(phase),\(x),\(y),\(last),\(scroll.contentSize.height),\(gap)")
+        if !x.isFinite || !y.isFinite || !last.isFinite || y < floor - 3 || y > last + 3 { invalid += 1 }
+        if abs(x) > 1 { shifted += 1 }
+        if ["reading", "connection-lost", "resync"].contains(phase),
+           let readingY, abs(y - readingY) > 12 { unstable += 1 }
+        if phase == "following-again" {
+            pinSamples += 1
+            if abs(gap) > 12 { pinMisses += 1 }
+        }
+    }
+
+    func finish(at path: URL, bottomButton: Bool) {
+        stop()
+        let gap = scroll.map { abs(Self.bottom($0) - $0.contentOffset.y) } ?? .infinity
+        let summary = "samples=\(samples.count-1) invalid=\(invalid) shifted=\(shifted) readingDrift=\(unstable) pinMisses=\(pinMisses)/\(pinSamples) bottomGap=\(gap) bottomButton=\(bottomButton)"
+        try? Data(samples.joined(separator: "\n").utf8).write(to: path.appendingPathComponent("scroll-replay.csv"))
+        try? Data(summary.utf8).write(to: path.appendingPathComponent("scroll-replay.txt"))
+        let passed = samples.count > 100 && invalid == 0 && shifted == 0 && unstable == 0 &&
+            pinSamples > 20 && pinMisses <= pinSamples / 10 && gap < 3 && !bottomButton
+        try? Data((passed ? "passed" : "failed").utf8).write(to: path.appendingPathComponent("farlink-replay-done"))
     }
 }
 
@@ -1231,11 +1270,11 @@ struct WorkspaceChat: View {
     @State private var connectionError: String?
     @State private var atBottom = true
     @State private var followingLatest = true
-    @State private var returningToBottom = false
     @State private var initialScrollPending = true
     @State private var userScrolling = false
     @State private var imagePageCursors: [String: String] = [:]
-    @State private var position = ScrollPosition(idType: String.self)
+    @State private var scrollRequest: ChatScrollRequest?
+    @State private var visibleTurns: [String] = []
     @State private var revision = 0
     @State private var scrollDriver = ChatScrollDriver()
     @State private var showingWorkspace = false
@@ -1344,21 +1383,8 @@ struct WorkspaceChat: View {
                 .overlay(alignment: .top) { returnToBottomButton }
             panelOverlay
         }
-        .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { previous, width in
+        .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { _, width in
             viewportWidth = width
-            guard previous > 0, width > 0, abs(width - previous) > 40 else { return }
-            let wasFollowing = followingLatest
-            let anchor = position.viewID(type: String.self)
-            scrollDriver.interruptMomentum()
-            Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(330))
-                guard abs(viewportWidth - width) < 1, !userScrolling else { return }
-                if wasFollowing && followingLatest {
-                    position.scrollTo(id: "chat-transcript-bottom", anchor: .bottom)
-                } else if !followingLatest, let anchor {
-                    position.scrollTo(id: anchor, anchor: .top)
-                }
-            }
         }
         .overlay(alignment: .top) {
             FarlinkStatusBanner(text: connectionError ?? (loadingRevision != nil && messages == nil ? "正在同步信息…" : nil),
@@ -1529,7 +1555,7 @@ struct WorkspaceChat: View {
         let picture = ChatImageReference(id: name == "image-unavailable" ? "fixture-missing" : "fixture-image", name: "验收示例")
         if name != "image-unavailable", let image = UIImage(named: "FarlinkMark") { imageCache[device + ":" + session.id + ":" + picture.id] = image }
         let secondImage = ChatImageReference(id: "fixture-photo-two", name: "Farlink 标识")
-        let active = name == "active" || name == "active-draft" || name == "live"
+        let active = ["active", "active-draft", "live", "scroll-replay"].contains(name)
         func row(_ id: String, kind: String, text: String? = nil, title: String? = nil,
                  phase: String? = nil, images: [ChatImageReference] = [], turnID: String = "fixture-turn") -> ChatTimelineRow {
             ChatTimelineRow(id: id, kind: kind, text: text, title: title, status: nil,
@@ -1537,7 +1563,7 @@ struct WorkspaceChat: View {
                 output: kind == "activity" ? "Swift 6" : nil, files: id == "change" ? ["WorkspaceChat.swift"] : nil, detail: nil, images: images,
                 turnId: turnID, turnStatus: active ? "inProgress" : "completed", turnDurationMs: 4200, phase: phase,
                 turnStartedAt: Int(Date().timeIntervalSince1970 * 1000) - 4200,
-                activityType: kind == "activity" ? (id == "cmd" ? "commandExecution" : id == "change" ? "fileChange" : "imageView") : nil,
+                activityType: kind == "activity" ? ((id == "cmd" || id == "replay-tool") ? "commandExecution" : id == "change" ? "fileChange" : "imageView") : nil,
                 durationMs: nil, exitCode: nil, readNames: nil,
                 changes: id == "change" ? [.init(path: "Sources/WorkspaceChat.swift", kind: "update", movePath: nil,
                     diff: "@@ -1,2 +1,2 @@\n-旧的聊天标题\n+更新后的聊天标题\n 其余正文",
@@ -1610,6 +1636,94 @@ struct WorkspaceChat: View {
         if name == "git-view" {
             showingWorkspace = true
         }
+        if name == "scroll-replay" || name == "scroll-reopen" {
+            let fixture = (1...90).flatMap { index in
+                let turn = "replay-turn-\(index)"
+                return [row("replay-user-\(index)", kind: "user", text: "历史消息 \(index) · 阅读锚点", turnID: turn),
+                        row("replay-output-\(index)", kind: "assistant",
+                            text: "历史第 \(index) 轮。这里有多行正文，用来验证工具输出和流式消息更新时的阅读位置。",
+                            phase: "final_answer", turnID: turn)]
+            }
+            timeline = fixture
+            let temporary = URL.temporaryDirectory
+            if name == "scroll-reopen" {
+                // Same chat ID on every navigation entry. Confirm the bottom is in range before the next pop.
+                for _ in 0..<40 {
+                    try? await Task.sleep(for: .milliseconds(50))
+                    if Task.isCancelled { return }
+                    if let scroll = scrollDriver.scrollView, scroll.bounds.height > 0, scroll.contentSize.height > 500,
+                       abs(scroll.contentOffset.y - ChatScrollTrace.bottom(scroll)) < 8 {
+                        try? Data("visible".utf8).write(to: temporary.appendingPathComponent("farlink-reopen-entry"), options: .atomic)
+                        return
+                    }
+                }
+                return
+            }
+            for _ in 0..<120 {
+                try? await Task.sleep(for: .milliseconds(50))
+                if Task.isCancelled { return }
+                if let scroll = scrollDriver.scrollView, scroll.bounds.height > 0, scroll.contentSize.height > 500,
+                   abs(scroll.contentOffset.y - ChatScrollTrace.bottom(scroll)) < 8 { break }
+            }
+            guard let scroll = scrollDriver.scrollView else { preconditionFailure("Missing transcript scroll view") }
+            let trace = ChatScrollTrace(scroll: scroll)
+            try? Data("ready".utf8).write(to: temporary.appendingPathComponent("farlink-replay-ready"), options: .atomic)
+            for _ in 0..<240 {
+                if FileManager.default.fileExists(atPath: temporary.appendingPathComponent("farlink-replay-start").path) { break }
+                try? await Task.sleep(for: .milliseconds(100))
+                if Task.isCancelled { return }
+            }
+            trace.begin("following")
+            var text = "正在生成回复。"
+            let activeTurn = "replay-stream-turn"
+            for step in 0..<150 {
+                if Task.isCancelled { trace.stop(); return }
+                if step == 42 {
+                    trace.phase = "seek-history"
+                    followingLatest = false
+                    requestScroll(to: "replay-turn-60", anchor: .top)
+                }
+                if step == 48 { trace.phase = "reading"; trace.readingY = scroll.contentOffset.y }
+                if step == 70 {
+                    trace.phase = "connection-lost"
+                    connectionError = "Farlink 服务暂时不可用，请稍后重试。"
+                    canSend = false
+                }
+                if step == 83 {
+                    trace.phase = "resync"
+                    connectionError = nil
+                    canSend = true
+                    precondition(mergingLatest([], historyAvailable: true) == timeline, "Empty sync dropped cached messages")
+                }
+                if step == 105 {
+                    trace.phase = "return-to-bottom"
+                    jumpToBottom()
+                }
+                if step == 121 { trace.phase = "following-again" }
+                text += step % 3 == 0 ? "新一段流式输出。 " : "继续更新。 "
+                let updated = row("replay-tool", kind: "activity", title: "正在运行第 \(step) 次状态更新",
+                                  turnID: activeTurn)
+                let stream = row("replay-stream", kind: "assistant", text: text, phase: "commentary",
+                                 turnID: activeTurn)
+                if step == 0 { timeline.append(contentsOf: [updated, stream]) }
+                else {
+                    timeline[fixture.count] = updated
+                    timeline[fixture.count + 1] = stream
+                }
+                if step == 90 {
+                    let disjoint = [row("sync-tool", kind: "activity", title: "已同步工具状态", turnID: "replay-turn-89")]
+                    let merged = mergingLatest(disjoint, historyAvailable: true)
+                    precondition(merged.count == timeline.count + 1, "Disjoint sync dropped existing messages")
+                    let groups = ChatTurn.group(merged)
+                    precondition(Set(groups.map(\.id)).count == groups.count, "Interleaved turn ID is duplicated")
+                    timeline = merged
+                }
+                try? await Task.sleep(for: .milliseconds(52))
+            }
+            try? await Task.sleep(for: .milliseconds(650))
+            trace.finish(at: temporary, bottomButton: !atBottom)
+            return
+        }
         if name.hasPrefix("reading-") || name == "rotation-repeat" {
             timeline = (1...18).flatMap { n in
                 let turnID = "reading-turn-\(n)"
@@ -1619,7 +1733,7 @@ struct WorkspaceChat: View {
             }
             await Task.yield()
             if name == "rotation-repeat" { try? await Task.sleep(for: .milliseconds(500)) }
-            position.scrollTo(id: "reading-turn-4", anchor: .top)
+            requestScroll(to: "reading-turn-4", anchor: .top)
             followingLatest = false
             if name == "rotation-repeat" {
                 guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else {
@@ -1658,7 +1772,6 @@ struct WorkspaceChat: View {
             try? await Task.sleep(for: .milliseconds(600))
             timeline.append(row("new-command", kind: "activity", title: "后台命令已完成", turnID: "new-turn"))
             timeline.append(row("new-reply", kind: "assistant", text: "最新输出", phase: "final_answer", turnID: "new-turn"))
-            followNewContent()
             if name == "reading-dismissed" { closeComposer() }
             if name == "reading-bottom" {
                 jumpToBottom()
@@ -1672,7 +1785,6 @@ struct WorkspaceChat: View {
                 let before = scroll.contentOffset
                 connectionError = "Farlink 服务暂时不可用，请稍后重试。"
                 canSend = false
-                scroll.setContentOffset(CGPoint(x: before.x + 16, y: before.y), animated: false)
                 try? await Task.sleep(for: .milliseconds(400))
                 precondition(abs(scroll.contentOffset.x + scroll.adjustedContentInset.left) < 1,
                              "Transcript left inset changed during a connection failure")
@@ -1781,17 +1893,19 @@ struct WorkspaceChat: View {
         case "gallery-unloaded":
             let unloaded = ChatImageReference(id: "fixture-unloaded", name: "加载中的演示图片")
             setGallery(.init(id: unloaded.id, images: [picture, unloaded]))
-        case "long", "active", "activity-expanded", "history-top", "history-loaded": position.scrollTo(edge: .top)
-        case "approval", "question", "question-answer", "delivery", "delivery-confirmed", "bubble-card": position.scrollTo(edge: .bottom)
+        case "long", "active", "activity-expanded", "history-top", "history-loaded": requestScroll(to: "chat-transcript-top", anchor: .top)
+        case "approval", "question", "question-answer", "delivery", "delivery-confirmed", "bubble-card": requestScroll(to: "chat-transcript-bottom", anchor: .bottom)
         default: break
         }
     }
 
     private func transcript(width: CGFloat) -> some View {
         let horizontalInset: CGFloat = width > 550 ? 28 : 16
-        return ScrollView {
+        return ScrollViewReader { reader in
+        ScrollView(.vertical) {
             LazyVStack(alignment: .leading, spacing: 22) {
                 if let messages {
+                    Color.clear.frame(height: 0).accessibilityHidden(true).id("chat-transcript-top")
                     historyHeader
                     if messages.isEmpty && timeline.isEmpty && outgoingMessages.isEmpty && !running {
                         ContentUnavailableView { Label("暂无消息", image: "OpenAIChat") }
@@ -1904,24 +2018,29 @@ struct WorkspaceChat: View {
             .scrollTargetLayout()
             .frame(width: max(1, min(width, 760) - 2 * horizontalInset), alignment: .leading)
             .padding(.horizontal, horizontalInset)
-            .frame(maxWidth: .infinity, alignment: .center)
+            .frame(width: max(1, width), alignment: .center)
             .padding(.top, 14)
+            .clipped()
             .background { ChatScrollProbe(driver: scrollDriver).allowsHitTesting(false).accessibilityHidden(true) }
         }
-        .scrollPosition($position)
         .defaultScrollAnchor(.bottom, for: .initialOffset)
+        .defaultScrollAnchor(followingLatest ? .bottom : nil, for: .sizeChanges)
         .onChange(of: messages != nil || !timeline.isEmpty, initial: true) { _, loaded in
-            guard loaded, initialScrollPending, followingLatest else { return }
+            guard loaded, initialScrollPending else { return }
             initialScrollPending = false
-            position.scrollTo(id: "chat-transcript-bottom", anchor: .bottom)
+            if followingLatest { requestScroll(to: "chat-transcript-bottom", anchor: .bottom) }
         }
-        .onScrollGeometryChange(for: Bool.self) { geometry in
-            Self.isAtBottom(geometry)
-        } action: { _, value in atBottom = value }
-        .onScrollGeometryChange(for: Bool.self) { geometry in
-            abs(geometry.contentOffset.x + geometry.contentInsets.leading) > 0.5
-        } action: { _, shifted in
-            if shifted { scrollDriver.restoreHorizontalInset() }
+        .onChange(of: scrollRequest) { _, request in
+            guard let request else { return }
+            withAnimation(request.animated ? .easeInOut(duration: 0.34) : nil) {
+                reader.scrollTo(request.target, anchor: request.anchor)
+            }
+        }
+        .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.01) { visible in
+            visibleTurns = visible
+        }
+        .onScrollGeometryChange(for: Bool.self) { Self.isAtBottom($0) } action: { _, value in
+            atBottom = value
         }
         .onScrollPhaseChange { _, phase, context in
             switch phase {
@@ -1936,8 +2055,8 @@ struct WorkspaceChat: View {
         }
         .scrollDismissesKeyboard(.never)
         .environment(\.chatLayoutChange) { change in
-            followingLatest = false
-            scrollDriver.preserve(change, duration: reduceMotion ? nil : 0.22)
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) { change() }
+        }
         }
     }
 
@@ -2710,37 +2829,28 @@ struct WorkspaceChat: View {
     }
 
     private static func isAtBottom(_ geometry: ScrollGeometry) -> Bool {
-        geometry.visibleRect.maxY >= geometry.contentSize.height - 2
+        let last = max(-geometry.contentInsets.top,
+                       geometry.contentSize.height + geometry.contentInsets.bottom - geometry.containerSize.height)
+        return geometry.contentOffset.y >= last - 2
     }
 
     private func jumpToBottom() {
         followingLatest = true
         userScrolling = false
-        scrollDriver.interruptMomentum()
-        if reduceMotion {
-            position.scrollTo(id: "chat-transcript-bottom", anchor: .bottom)
-            return
-        }
-        returningToBottom = true
-        withAnimation(.easeInOut(duration: 0.34)) {
-            position.scrollTo(id: "chat-transcript-bottom", anchor: .bottom)
-        } completion: {
-            returningToBottom = false
-            if followingLatest && !userScrolling && !atBottom {
-                withTransaction(Transaction(animation: nil)) {
-                    position.scrollTo(id: "chat-transcript-bottom", anchor: .bottom)
-                }
-            }
-        }
+        requestScroll(to: "chat-transcript-bottom", anchor: .bottom, animated: true)
     }
 
-    private func followNewContent() {
-        guard followingLatest, !returningToBottom, !userScrolling, !composerFocused, composerPanel == nil else { return }
-        Task { @MainActor in
-            await Task.yield()
-            guard followingLatest, !returningToBottom, !userScrolling, !composerFocused, composerPanel == nil else { return }
-            position.scrollTo(id: "chat-transcript-bottom", anchor: .bottom)
+    private func requestScroll(to target: String, anchor: UnitPoint, animated: Bool = false) {
+        scrollRequest = .init(target: target, anchor: anchor, animated: animated && !reduceMotion)
+    }
+
+    private func mergingLatest(_ latest: [ChatTimelineRow], historyAvailable: Bool) -> [ChatTimelineRow] {
+        if latest.isEmpty { return timeline }
+        let newIDs = Set(latest.map(\.id))
+        if let overlap = timeline.firstIndex(where: { newIDs.contains($0.id) }) {
+            return Array(timeline[..<overlap]) + latest
         }
+        return historyAvailable && !timeline.isEmpty ? timeline + latest : latest
     }
 
     private func queueEntry(_ entry: ChatQueuedEntry) -> some View {

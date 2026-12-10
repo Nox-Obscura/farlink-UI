@@ -226,10 +226,6 @@ private struct WorkspaceDashboard: View {
         self.openSession = openSession
         #if CHAT_CAPTURE
         switch ProcessInfo.processInfo.environment["FARLINK_CHAT_CAPTURE"] {
-        case "new-menu": _creation = State(initialValue: .menu)
-        case "new-chat": _creation = State(initialValue: .chat)
-        case "new-projects": _creation = State(initialValue: .projects)
-        case "new-folder": _creation = State(initialValue: .folders)
         case "projects-home":
             _projectsExpanded = State(initialValue: true)
             _expandedProjects = State(initialValue: ["fixture-project"])
@@ -283,6 +279,17 @@ private struct WorkspaceDashboard: View {
             }
         }
         .refreshable { await state.refresh(flow) }
+        #if CHAT_CAPTURE
+        .task {
+            switch ProcessInfo.processInfo.environment["FARLINK_CHAT_CAPTURE"] {
+            case "new-menu": creation = .menu
+            case "new-chat": creation = .chat
+            case "new-projects": creation = .projects
+            case "new-folder": creation = .folders
+            default: break
+            }
+        }
+        #endif
         .overlay(alignment: .top) {
             FarlinkStatusBanner(text: state.loading
                 ? (state.connectionUnconfirmed ? "正在连接 Farlink…" : "正在同步信息…")
@@ -1233,7 +1240,7 @@ struct WorkspaceOfflineCapture: View {
     @State private var state = WorkspaceState()
 
     var body: some View {
-        NavigationStack {
+        Group {
             if showSearch {
                 WorkspaceSearch(sessions: state.sessions, device: state.selected, accountID: "fixture") { _, _ in EmptyView() }
             } else {
