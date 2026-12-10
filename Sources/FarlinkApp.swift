@@ -48,15 +48,6 @@ import SwiftUI
             }
         }
         .tint(FarlinkTheme.action)
-        .overlay(alignment: .topTrailing) {
-            if fixture == "scroll-replay" {
-                TimelineView(.animation) { tick in
-                    Text(String(format: "%.3f", tick.date.timeIntervalSince1970.truncatingRemainder(dividingBy: 100)))
-                        .font(.system(size: 8).monospacedDigit()).foregroundStyle(.secondary)
-                        .padding(.trailing, 8).padding(.top, 2)
-                }.accessibilityHidden(true).allowsHitTesting(false)
-            }
-        }
     }
 
 }

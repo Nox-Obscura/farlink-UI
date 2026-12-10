@@ -747,16 +747,19 @@ private final class ChatScrollTrace: NSObject {
     private var unstable = 0
     private var pinSamples = 0
     private var pinMisses = 0
+    private var recording: ChatReplayRecording?
 
     init(scroll: UIScrollView) { self.scroll = scroll }
     static func bottom(_ scroll: UIScrollView) -> CGFloat {
         max(-scroll.adjustedContentInset.top, scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.bounds.height)
     }
 
-    func begin(_ phase: String) {
+    func begin(_ phase: String, recordingTo file: URL) throws {
         self.phase = phase
+        guard let window = scroll?.window else { throw CocoaError(.fileWriteUnknown) }
+        recording = try ChatReplayRecording(window: window, file: file)
         let link = CADisplayLink(target: self, selector: #selector(sample))
-        link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 30)
         link.add(to: .main, forMode: .common)
         displayLink = link
     }
@@ -779,17 +782,82 @@ private final class ChatScrollTrace: NSObject {
             pinSamples += 1
             if abs(gap) > 12 { pinMisses += 1 }
         }
+        recording?.capture(at: link.timestamp)
     }
 
-    func finish(at path: URL, bottomButton: Bool) {
+    func finish(at path: URL, bottomButton: Bool) async {
         stop()
         let gap = scroll.map { abs(Self.bottom($0) - $0.contentOffset.y) } ?? .infinity
         let summary = "samples=\(samples.count-1) invalid=\(invalid) shifted=\(shifted) readingDrift=\(unstable) pinMisses=\(pinMisses)/\(pinSamples) bottomGap=\(gap) bottomButton=\(bottomButton)"
         try? Data(samples.joined(separator: "\n").utf8).write(to: path.appendingPathComponent("scroll-replay.csv"))
         try? Data(summary.utf8).write(to: path.appendingPathComponent("scroll-replay.txt"))
-        let passed = samples.count > 100 && invalid == 0 && shifted == 0 && unstable == 0 &&
+        let recorded = await recording?.finish() == true
+        let passed = recorded && samples.count > 100 && invalid == 0 && shifted == 0 && unstable == 0 &&
             pinSamples > 20 && pinMisses <= pinSamples / 10 && gap < 3 && !bottomButton
         try? Data((passed ? "passed" : "failed").utf8).write(to: path.appendingPathComponent("farlink-replay-done"))
+    }
+}
+
+@MainActor
+private final class ChatReplayRecording {
+    private weak var window: UIWindow?
+    private let writer: AVAssetWriter
+    private let input: AVAssetWriterInput
+    private let adaptor: AVAssetWriterInputPixelBufferAdaptor
+    private let size: CGSize
+    private var start: CFTimeInterval?
+
+    init(window: UIWindow, file: URL) throws {
+        self.window = window
+        try? FileManager.default.removeItem(at: file)
+        size = CGSize(width: Int(window.bounds.width) / 2 * 2, height: Int(window.bounds.height) / 2 * 2)
+        writer = try AVAssetWriter(outputURL: file, fileType: .mp4)
+        input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264,
+            AVVideoWidthKey: Int(size.width),
+            AVVideoHeightKey: Int(size.height),
+        ])
+        input.expectsMediaDataInRealTime = true
+        adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferWidthKey as String: Int(size.width),
+            kCVPixelBufferHeightKey as String: Int(size.height),
+            kCVPixelBufferIOSurfacePropertiesKey as String: [:],
+        ])
+        writer.add(input)
+        guard writer.startWriting() else { throw writer.error ?? CocoaError(.fileWriteUnknown) }
+        writer.startSession(atSourceTime: .zero)
+    }
+
+    func capture(at time: CFTimeInterval) {
+        guard input.isReadyForMoreMediaData, let window, let pool = adaptor.pixelBufferPool else { return }
+        var buffer: CVPixelBuffer?
+        guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer) == kCVReturnSuccess, let buffer else { return }
+        CVPixelBufferLockBaseAddress(buffer, [])
+        let context = CGContext(data: CVPixelBufferGetBaseAddress(buffer), width: Int(size.width), height: Int(size.height),
+                                bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(buffer),
+                                space: CGColorSpaceCreateDeviceRGB(),
+                                bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue)
+        if let context {
+            context.translateBy(x: 0, y: size.height)
+            context.scaleBy(x: 1, y: -1)
+            UIGraphicsPushContext(context)
+            window.drawHierarchy(in: CGRect(origin: .zero, size: size), afterScreenUpdates: false)
+            UIGraphicsPopContext()
+        }
+        CVPixelBufferUnlockBaseAddress(buffer, [])
+        guard context != nil else { return }
+        if start == nil { start = time }
+        adaptor.append(buffer, withPresentationTime: CMTime(seconds: time - (start ?? time), preferredTimescale: 60_000))
+    }
+
+    func finish() async -> Bool {
+        input.markAsFinished()
+        // Completion runs on an arbitrary AVFoundation queue; only resume the continuation there.
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            writer.finishWriting { continuation.resume() }
+        }
+        return writer.status == .completed
     }
 }
 
@@ -1561,7 +1629,8 @@ struct WorkspaceChat: View {
             ChatTimelineRow(id: id, kind: kind, text: text, title: title, status: nil,
                 command: kind == "activity" ? "swift --version" : nil,
                 output: kind == "activity" ? "Swift 6" : nil, files: id == "change" ? ["WorkspaceChat.swift"] : nil, detail: nil, images: images,
-                turnId: turnID, turnStatus: active ? "inProgress" : "completed", turnDurationMs: 4200, phase: phase,
+                turnId: turnID, turnStatus: active && (name != "scroll-replay" || turnID == "replay-stream-turn") ? "inProgress" : "completed",
+                turnDurationMs: 4200, phase: phase,
                 turnStartedAt: Int(Date().timeIntervalSince1970 * 1000) - 4200,
                 activityType: kind == "activity" ? ((id == "cmd" || id == "replay-tool") ? "commandExecution" : id == "change" ? "fileChange" : "imageView") : nil,
                 durationMs: nil, exitCode: nil, readNames: nil,
@@ -1673,7 +1742,7 @@ struct WorkspaceChat: View {
                 try? await Task.sleep(for: .milliseconds(100))
                 if Task.isCancelled { return }
             }
-            trace.begin("following")
+            try! trace.begin("following", recordingTo: temporary.appendingPathComponent("scroll-replay.mp4"))
             var text = "正在生成回复。"
             let activeTurn = "replay-stream-turn"
             for step in 0..<150 {
@@ -1721,7 +1790,7 @@ struct WorkspaceChat: View {
                 try? await Task.sleep(for: .milliseconds(52))
             }
             try? await Task.sleep(for: .milliseconds(650))
-            trace.finish(at: temporary, bottomButton: !atBottom)
+            await trace.finish(at: temporary, bottomButton: !atBottom)
             return
         }
         if name.hasPrefix("reading-") || name == "rotation-repeat" {
