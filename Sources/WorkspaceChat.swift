@@ -1911,7 +1911,8 @@ struct WorkspaceChat: View {
                 if expanded { attachmentStrip }
                 layout {
                 if !expanded { addButton }
-                TextField("发送消息", text: $draft, prompt: Text("发送消息").foregroundStyle(.secondary), axis: .vertical)
+                TextField("发送消息", text: $draft,
+                          prompt: Text("发送消息").foregroundStyle(Color(uiColor: .secondaryLabel)), axis: .vertical)
                     .font(.system(size: 20))
                     .lineLimit(1...5)
                     .textFieldStyle(.plain)
@@ -2007,18 +2008,23 @@ struct WorkspaceChat: View {
     }
 
     private var addButton: some View {
-        Button { showPanel(.attachments) } label: {
+        Button {
+            guard pendingID.isEmpty, !submitting else { return }
+            showPanel(.attachments)
+        } label: {
             Image("OpenAIPlusComposer").resizable().scaledToFit()
                 .frame(width: 32, height: 32).frame(width: 44, height: 44)
                 .contentShape(Rectangle())
                 .accessibilityLabel("添加")
         }
             .buttonStyle(.plain)
-            .disabled(!pendingID.isEmpty || !canSend || submitting)
+            .disabled(!canSend)
+            .allowsHitTesting(pendingID.isEmpty && !submitting)
     }
 
     private var microphoneButton: some View {
         Button {
+            guard pendingID.isEmpty, !submitting else { return }
             if dictation.listening { dictation.stop(); return }
             let original = draft
             Task {
@@ -2031,7 +2037,8 @@ struct WorkspaceChat: View {
                      size: dictation.listening ? 26 : 36)
         }
         .buttonStyle(.plain)
-        .disabled(!pendingID.isEmpty || !canSend)
+        .disabled(!canSend)
+        .allowsHitTesting(pendingID.isEmpty && !submitting)
     }
 
     @ViewBuilder
@@ -2322,7 +2329,7 @@ struct WorkspaceChat: View {
                             VStack(alignment: .leading, spacing: 5) {
                                 Text(reply.question)
                                     .font(.subheadline)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(Color(uiColor: .secondaryLabel))
                                     .lineLimit(2)
                                 ChatUserText(text: reply.answer)
                             }
