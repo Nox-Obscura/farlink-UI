@@ -497,7 +497,6 @@ private struct ChatDisclosure<Content: View>: View {
     var liveStart: Int? = nil
     @ViewBuilder let content: () -> Content
     @Environment(\.chatLayoutChange) private var layoutChange
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var overrideExpanded: Bool?
 
     private var expanded: Bool { overrideExpanded ?? initiallyExpanded }
@@ -506,9 +505,7 @@ private struct ChatDisclosure<Content: View>: View {
         VStack(alignment: .leading, spacing: 0) {
             Button {
                 let target = !expanded
-                layoutChange {
-                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { overrideExpanded = target }
-                }
+                layoutChange { overrideExpanded = target }
             } label: {
                 HStack(spacing: 8) {
                     if let icon { chatActivityIcon(icon) }
@@ -689,6 +686,7 @@ private struct ChatLayoutChangeKey: EnvironmentKey {
 @MainActor
 private final class ChatScrollDriver {
     weak var scrollView: UIScrollView?
+    private var layoutRevision = 0
 
     func restoreHorizontalInset() {
         DispatchQueue.main.async { [weak self] in
@@ -700,20 +698,26 @@ private final class ChatScrollDriver {
         }
     }
 
-    func preserve(_ change: () -> Void) {
+    func preserve(_ change: () -> Void, duration: Double?) {
         let previous = scrollView?.contentOffset
-        withTransaction(Transaction(animation: nil), change)
-        guard let previous else { return }
-        DispatchQueue.main.async { [weak self] in
-            guard let view = self?.scrollView, !view.isDragging, !view.isDecelerating else { return }
-            view.layoutIfNeeded()
-            let insets = view.adjustedContentInset
-            let limit = max(-insets.top, view.contentSize.height - view.bounds.height + insets.bottom)
-            view.setContentOffset(CGPoint(x: -insets.left, y: min(previous.y, limit)), animated: false)
+        layoutRevision += 1
+        let revision = layoutRevision
+        withAnimation(duration.map { .easeInOut(duration: $0) }) {
+            change()
+        } completion: { [weak self] in
+            guard let self, revision == layoutRevision, let previous,
+                  let view = scrollView, !view.isTracking, !view.isDragging, !view.isDecelerating else { return }
+            let inset = view.adjustedContentInset
+            let last = max(-inset.top, view.contentSize.height - view.bounds.height + inset.bottom)
+            let y = min(max(previous.y, -inset.top), last)
+            if abs(view.contentOffset.y - y) > 1 {
+                view.setContentOffset(CGPoint(x: -inset.left, y: y), animated: false)
+            }
         }
     }
 
     func interruptMomentum() {
+        layoutRevision += 1
         guard let scrollView, scrollView.isDecelerating else { return }
         scrollView.setContentOffset(scrollView.contentOffset, animated: false)
     }
@@ -975,9 +979,7 @@ private struct ChatImageGallery: View {
                             .accessibilityLabel("共享图片")
                     }
                 }
-                .buttonStyle(.glass)
-                .buttonBorderShape(.circle)
-                .tint(.white)
+                .buttonStyle(.plain)
                 .padding(.horizontal, 16)
                 .padding(.top, 6)
                 .transition(.opacity)
@@ -991,7 +993,10 @@ private struct ChatImageGallery: View {
 
     private func controlIcon(_ name: String) -> some View {
         Image(name).resizable().scaledToFit().frame(width: 22, height: 22)
-            .foregroundStyle(.white).frame(width: 34, height: 34)
+            .foregroundStyle(.white).frame(width: 46, height: 46)
+            .background(.black.opacity(0.72), in: Circle())
+            .overlay { Circle().strokeBorder(.white.opacity(0.16), lineWidth: 1) }
+            .contentShape(Circle())
     }
 }
 
@@ -1226,6 +1231,7 @@ struct WorkspaceChat: View {
     @State private var connectionError: String?
     @State private var atBottom = true
     @State private var followingLatest = true
+    @State private var returningToBottom = false
     @State private var initialScrollPending = true
     @State private var userScrolling = false
     @State private var imagePageCursors: [String: String] = [:]
@@ -1320,7 +1326,9 @@ struct WorkspaceChat: View {
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            transcript
+            GeometryReader { viewport in
+                transcript(width: viewport.size.width)
+            }
                 .ignoresSafeArea(.keyboard, edges: .bottom)
             Color(uiColor: .systemBackground)
                 .frame(height: 72)
@@ -1336,7 +1344,22 @@ struct WorkspaceChat: View {
                 .overlay(alignment: .top) { returnToBottomButton }
             panelOverlay
         }
-        .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { viewportWidth = $0 }
+        .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { previous, width in
+            viewportWidth = width
+            guard previous > 0, width > 0, abs(width - previous) > 40 else { return }
+            let wasFollowing = followingLatest
+            let anchor = position.viewID(type: String.self)
+            scrollDriver.interruptMomentum()
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(330))
+                guard abs(viewportWidth - width) < 1, !userScrolling else { return }
+                if wasFollowing && followingLatest {
+                    position.scrollTo(id: "chat-transcript-bottom", anchor: .bottom)
+                } else if !followingLatest, let anchor {
+                    position.scrollTo(id: anchor, anchor: .top)
+                }
+            }
+        }
         .overlay(alignment: .top) {
             FarlinkStatusBanner(text: connectionError ?? (loadingRevision != nil && messages == nil ? "正在同步信息…" : nil),
                                 busy: connectionError == nil)
@@ -1587,7 +1610,7 @@ struct WorkspaceChat: View {
         if name == "git-view" {
             showingWorkspace = true
         }
-        if name.hasPrefix("reading-") {
+        if name.hasPrefix("reading-") || name == "rotation-repeat" {
             timeline = (1...18).flatMap { n in
                 let turnID = "reading-turn-\(n)"
                 return [row("reading-user-\(n)", kind: "user", text: "第 \(n) 条历史消息", turnID: turnID),
@@ -1597,6 +1620,22 @@ struct WorkspaceChat: View {
             await Task.yield()
             position.scrollTo(id: "reading-turn-4", anchor: .top)
             followingLatest = false
+            if name == "rotation-repeat" {
+                guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else {
+                    preconditionFailure("No window scene for rotation")
+                }
+                let orientations: [UIInterfaceOrientationMask] = [.landscapeRight, .portrait, .landscapeLeft, .portrait, .landscapeRight]
+                for orientation in orientations {
+                    scene.requestGeometryUpdate(.iOS(interfaceOrientations: orientation))
+                    try? await Task.sleep(for: .milliseconds(390))
+                }
+                guard let scroll = scrollDriver.scrollView else { preconditionFailure("Transcript scroll view missing after rotation") }
+                precondition(viewportWidth > 550 && scroll.bounds.width > 550 && scroll.contentSize.height > scroll.bounds.height,
+                             "Transcript did not lay out in landscape after repeated rotation")
+                precondition(abs(scroll.contentOffset.x + scroll.adjustedContentInset.left) < 1,
+                             "Transcript shifted horizontally after rotation")
+                return
+            }
             if name == "reading-keyboard" || name == "reading-dismissed" {
                 composerFocused = true
                 draft = "输入中的草稿"
@@ -1610,7 +1649,7 @@ struct WorkspaceChat: View {
             if name == "reading-dismissed" { closeComposer() }
             if name == "reading-bottom" {
                 jumpToBottom()
-                try? await Task.sleep(for: .milliseconds(450))
+                try? await Task.sleep(for: .milliseconds(650))
                 guard let scroll = scrollDriver.scrollView else { preconditionFailure("Transcript scroll view missing") }
                 precondition(scroll.contentOffset.y + scroll.bounds.height + scroll.adjustedContentInset.bottom >= scroll.contentSize.height - 3,
                              "One tap did not reach the last transcript item")
@@ -1735,8 +1774,8 @@ struct WorkspaceChat: View {
         }
     }
 
-    private var transcript: some View {
-        let horizontalInset: CGFloat = viewportWidth > 550 ? 52 : 16
+    private func transcript(width: CGFloat) -> some View {
+        let horizontalInset: CGFloat = width > 550 ? 28 : 16
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: 22) {
                 if let messages {
@@ -1850,10 +1889,9 @@ struct WorkspaceChat: View {
                     .id("chat-transcript-bottom")
             }
             .scrollTargetLayout()
-            .containerRelativeFrame(.horizontal, alignment: .leading) { width, _ in
-                max(1, width - 2 * horizontalInset)
-            }
+            .frame(width: max(1, min(width, 760) - 2 * horizontalInset), alignment: .leading)
             .padding(.horizontal, horizontalInset)
+            .frame(maxWidth: .infinity, alignment: .center)
             .padding(.top, 14)
             .background { ChatScrollProbe(driver: scrollDriver).allowsHitTesting(false).accessibilityHidden(true) }
         }
@@ -1886,7 +1924,7 @@ struct WorkspaceChat: View {
         .scrollDismissesKeyboard(.never)
         .environment(\.chatLayoutChange) { change in
             followingLatest = false
-            scrollDriver.preserve(change)
+            scrollDriver.preserve(change, duration: reduceMotion ? nil : 0.22)
         }
     }
 
@@ -2666,16 +2704,28 @@ struct WorkspaceChat: View {
         followingLatest = true
         userScrolling = false
         scrollDriver.interruptMomentum()
-        withTransaction(Transaction(animation: nil)) {
+        if reduceMotion {
             position.scrollTo(id: "chat-transcript-bottom", anchor: .bottom)
+            return
+        }
+        returningToBottom = true
+        withAnimation(.easeInOut(duration: 0.34)) {
+            position.scrollTo(id: "chat-transcript-bottom", anchor: .bottom)
+        } completion: {
+            returningToBottom = false
+            if followingLatest && !userScrolling && !atBottom {
+                withTransaction(Transaction(animation: nil)) {
+                    position.scrollTo(id: "chat-transcript-bottom", anchor: .bottom)
+                }
+            }
         }
     }
 
     private func followNewContent() {
-        guard followingLatest, !userScrolling, !composerFocused, composerPanel == nil else { return }
+        guard followingLatest, !returningToBottom, !userScrolling, !composerFocused, composerPanel == nil else { return }
         Task { @MainActor in
             await Task.yield()
-            guard followingLatest, !userScrolling, !composerFocused, composerPanel == nil else { return }
+            guard followingLatest, !returningToBottom, !userScrolling, !composerFocused, composerPanel == nil else { return }
             position.scrollTo(id: "chat-transcript-bottom", anchor: .bottom)
         }
     }

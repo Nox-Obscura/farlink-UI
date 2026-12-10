@@ -1,5 +1,5 @@
 {
-  "snapshot": "390fd85ecd482ebe2ab44a768cf667cf5e7f0685fc59aad2a9b753fa851a6e2a",
+  "snapshot": "f07603dec33c40cf9325cdf11cd62adec13dd857ec0e7df28b4327df09bb8332",
   "files": {
     ".gitattributes": "705fd4d6451a31d36b3df7de96f83f30ac976c9b4a6d1e51671d8e2f33e2d0da",
     ".github/workflows/ui.yml": "f0615d44be962e986bf4b6ce3bceac86a2a4d28ed81b0044cb82d9dbef9471dc",
@@ -23,6 +23,8 @@
     "Assets.xcassets/OpenAIArrowRotateCw.imageset/Contents.json": "6df5a8b83591819c2fd937c29b8a7cbb3020ac1ffcfd8df1ed0682c86f7f8ac4",
     "Assets.xcassets/OpenAIArrowUp.imageset/ArrowUp.svg": "7f101558811f8ace509e07693870760363286c8a3abac00c5113e135a0136110",
     "Assets.xcassets/OpenAIArrowUp.imageset/Contents.json": "a5f5928fe973fcd4d22cd389bc5e2162ffe61292cbb714903a4d04226efae1a8",
+    "Assets.xcassets/OpenAIBell.imageset/Bell.svg": "0dacab32288f654bb3e060c85aaf8efd6f364f7d07c2ce488cb3c3d31c4d6c55",
+    "Assets.xcassets/OpenAIBell.imageset/Contents.json": "f09cccfe7fa6ce9885d7ebc2d723284274c842283b99bfc4a00b243c3643266a",
     "Assets.xcassets/OpenAIBolt.imageset/Bolt.svg": "2e01b744cd0f32813c8dc1e856717a6638e10a90e910884f5b275c6c90f519aa",
     "Assets.xcassets/OpenAIBolt.imageset/Contents.json": "4b0d4a217f4448c4c949f233b2fe1c4a2624cbe0b572e01c0ddc25b066fd5b41",
     "Assets.xcassets/OpenAIBranch.imageset/Branch.svg": "c423d1348fb5f060b4c089e3fc9a155db696e01a834043c2eb881a105547bda0",
@@ -67,6 +69,8 @@
     "Assets.xcassets/OpenAIMic.imageset/Mic.svg": "e2d906472f55233611392f3fe40712174151baf275e4b1eae8051e7e4e11c5c5",
     "Assets.xcassets/OpenAIMicLgDictate.imageset/Contents.json": "2b31e4676b68b75328a26689c90ebc3b4632cebc85cf65393ca052cfaa565edc",
     "Assets.xcassets/OpenAIMicLgDictate.imageset/MicLgDictate.svg": "f4efc66bddceccf4c667ea57a60a4d67f3cb31e6491e84379b8b760155d539bc",
+    "Assets.xcassets/OpenAIMoon.imageset/Contents.json": "40328eeb5c33e1137c2cb488e8527d03d5b497f74e2dbf9d37cd68db8678b0e0",
+    "Assets.xcassets/OpenAIMoon.imageset/Moon.svg": "6e5490fab3a1ddf2f125dca8c951cbabd67db86de31633784a5286390b74c9e7",
     "Assets.xcassets/OpenAIPaperclipAttach.imageset/Contents.json": "96a037ac3355d83065ada468213efbb8ff26b5676f2be0c408158812646cf6e9",
     "Assets.xcassets/OpenAIPaperclipAttach.imageset/PaperclipAttach.svg": "2e1a889d828e4d6f07fd1e5762b7f8661e35d8085f647cb1e037c1e225d0ccbb",
     "Assets.xcassets/OpenAIPin.imageset/Contents.json": "d792f5ba74e7161abc1e19aed8514655674eacc3cd36b79aa3fb1eaef19bf74a",
@@ -80,7 +84,7 @@
     "Assets.xcassets/OpenAIPlus.imageset/Contents.json": "ec28d1ea800e2c2deaf75610ef01f3a3f61f5823535b504a5e145f8991489dbe",
     "Assets.xcassets/OpenAIPlus.imageset/Plus.svg": "f7c10d74296dc028c98837bad17d7df000e4a0b3be035d7629e7d612fa3f81ad",
     "Assets.xcassets/OpenAIPlusComposer.imageset/Contents.json": "3fd3aec87619a1423cccc68cd4351ca36dcaebc3a03bb00d547f3a4c747afc90",
-    "Assets.xcassets/OpenAIPlusComposer.imageset/PlusComposer.svg": "788399500ce8a4922d0bbe77562c5824614671e697df322fce0fa435d2ee482e",
+    "Assets.xcassets/OpenAIPlusComposer.imageset/PlusComposer.svg": "d0735c73a1eb2c00da5c19ccccd179dd71f90140dfe07f6693596aa2bd7b23d3",
     "Assets.xcassets/OpenAISearch.imageset/Contents.json": "fe4411c85f7f79450997d9ecd38b5087118f93885c7ba371d172e6dda4e48af4",
     "Assets.xcassets/OpenAISearch.imageset/Search.svg": "a754ca78e50f242768dc01ecda8e854d44d1191f3f5108595a17305d81a206ad",
     "Assets.xcassets/OpenAISettingsCog.imageset/Contents.json": "9dd2e1830b01b7eaa1ced20687570f4ca5fce92bf95e464bd4848335c8aadbea",
@@ -91,6 +95,8 @@
     "Assets.xcassets/OpenAISpeak.imageset/Speak.svg": "f7572c0d9585ceb94598db503b7f2c2cb7860a18673be00adee0931d169a162b",
     "Assets.xcassets/OpenAIStop.imageset/Contents.json": "d3b27266eb49b9944c3d2b4884a238c51345585d578cae15c969bc9ca638d6a7",
     "Assets.xcassets/OpenAIStop.imageset/Stop.svg": "18c9f24fe6de52f393c2f7797abfe6e5c0299a063f251ac9cb4b7012cd8a0831",
+    "Assets.xcassets/OpenAIStorage.imageset/Contents.json": "0f366b7255c804bcccf1698c6c6b66c7f41c734e6cd8f4af7a77736b81139aea",
+    "Assets.xcassets/OpenAIStorage.imageset/Storage.svg": "824957994b05a51d01708ebc0a70f7f875eb5d3d548843e13e033b4ff74f22b7",
     "Assets.xcassets/OpenAITerminal.imageset/Contents.json": "795d034c836405b0a0f0b6ec70232ed4be3e59a742b337430cbe246a266c2242",
     "Assets.xcassets/OpenAITerminal.imageset/Terminal.svg": "24f757930c7798ca25450e5cafe4501881808ef690a17caa048bffd13075728e",
     "Assets.xcassets/OpenAIUser.imageset/Contents.json": "3685ede8ec70dedd0641e08163d909e784f440d496a3a190428468f2575ab8df",
@@ -108,8 +114,8 @@
     "Sources/ChatRequestCard.swift": "e3f2b5d2283131563917b27de4aa717968e2941a0f0603d6aa1de22da6208a2d",
     "Sources/FarlinkApp.swift": "180779a93c73b65ebac52eabc78f43194e9d6b3c65d3d2094415a6d3e839e0d6",
     "Sources/PreviewMocks.swift": "3a35311dccbc8a035f45ba30fa1ff4758ed6cec9752c51f89ff059af0207bbc9",
-    "Sources/WorkspaceChat.swift": "44f4f152a02d61b1470689dcd07d83a2075264a695eba02a3f4305802c903c00",
-    "Sources/WorkspaceHome.swift": "d8e75fe2e53a6de659ffb6ffd73452eaf63393fb51cb44fe9fda920e934ff44b",
+    "Sources/WorkspaceChat.swift": "6bad053d2277607a3d0a31329ed22c7a9e2dc6c43292c01a2d1f12e9fd85c8db",
+    "Sources/WorkspaceHome.swift": "7288684b38dd920df6e9b2ae0d8c308483a0a9e225a2288be3866abfad1ac2ae",
     "scripts/capture-chat.sh": "1c3c8916eac3e033fb9d052f9c8bcba06759c445982870e02b5e82c9038324fb",
     "scripts/check-screenshot.swift": "ecb8f1ebf8afb04602245c28cbb83b3195bfe2aa9a2e43ab98c31c1f4ff5b12e"
   }

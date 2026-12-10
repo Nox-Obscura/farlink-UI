@@ -514,15 +514,15 @@ struct WorkspaceSettings: View {
                     }
                 }
                 NavigationLink(value: WorkspaceDestination.notifications) {
-                    Label("通知", systemImage: "bell")
+                    Label("通知", image: "OpenAIBell")
                 }
             }
             Section("外观与存储") {
                 NavigationLink(value: WorkspaceDestination.appearance) {
-                    Label("外观", systemImage: "circle.lefthalf.filled")
+                    Label("外观", image: "OpenAIMoon")
                 }
                 NavigationLink(value: WorkspaceDestination.historyCache) {
-                    Label("聊天历史缓存", systemImage: "internaldrive")
+                    Label("聊天历史缓存", image: "OpenAIStorage")
                 }
             }
             Section("关于") {
@@ -572,15 +572,16 @@ struct FarlinkStatusBanner: View {
                     Text(visibleText).font(.subheadline.weight(.medium)).lineLimit(2)
                     Spacer(minLength: 4)
                     Button { self.visibleText = nil } label: {
-                        Image("OpenAIX").resizable().scaledToFit().frame(width: 12, height: 12)
-                            .frame(width: 32, height: 32)
+                        Image("OpenAIX").resizable().scaledToFit().frame(width: 17, height: 17)
+                            .frame(width: 44, height: 44)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("关闭提示")
                 }
                 .padding(.leading, 14)
                 .padding(.trailing, 7)
-                .padding(.vertical, 5)
+                .padding(.vertical, 7)
+                .frame(minHeight: 58)
                 .background {
                     let shape = RoundedRectangle(cornerRadius: 20)
                     if reduceTransparency {
