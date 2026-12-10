@@ -6,12 +6,40 @@ import UniformTypeIdentifiers
 import AVFoundation
 import CryptoKit
 import QuickLook
+import CoreTransferable
+
+struct ChatConnectionNotice: PreferenceKey {
+    static let defaultValue: String? = nil
+    static func reduce(value: inout String?, nextValue: () -> String?) { value = nextValue() ?? value }
+}
+
+private struct ChatPickedVideo: Transferable {
+    let url: URL
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(importedContentType: .movie) { received in
+            let size = try received.file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+            guard (1...20_971_520).contains(size) else { throw CocoaError(.fileReadTooLarge) }
+            let directory = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let name = received.file.lastPathComponent
+            let destination = directory.appendingPathComponent(received.file.pathExtension.isEmpty ? name + ".mov" : name)
+            do { try FileManager.default.copyItem(at: received.file, to: destination) }
+            catch {
+                try? FileManager.default.removeItem(at: directory)
+                throw error
+            }
+            return Self(url: destination)
+        }
+    }
+}
 
 private struct ChatRun: Codable, Sendable {
     let requestId: String
     let turnId: String?
     let status: String
     let preview: String
+    var errorCode: String? = nil
 }
 
 private struct ChatLiveText: Decodable, Equatable, Identifiable, Sendable {
@@ -49,6 +77,7 @@ private struct ChatOutgoingMessage: Codable, Identifiable {
     var waiting: Bool
     var dispatched: Bool? = nil
     var canonicalID: String? = nil
+    var acceptedTurnID: String? = nil
     var legacyJPEG: Data? = nil
     var skill: String? = nil
 }
@@ -529,17 +558,22 @@ private struct ChatDisclosure<Content: View>: View {
                         .rotationEffect(.degrees(expanded ? 90 : 0))
                     Spacer(minLength: 0)
                 }
-                .frame(minHeight: icon == nil ? 44 : 31)
+                .frame(minHeight: icon == nil ? 32 : 31)
                 .contentShape(Rectangle())
-                .overlay(alignment: .bottom) { if icon == nil { Divider() } }
             }
             .buttonStyle(.plain)
             .font(.system(size: 19))
             .foregroundStyle(.secondary)
             .accessibilityValue(expanded ? "已展开" : "已折叠")
+            if icon == nil {
+                Rectangle().fill(Color(uiColor: .separator))
+                    .frame(height: 1)
+                    .padding(.vertical, 10)
+                    .accessibilityHidden(true)
+            }
             if expanded {
                 content()
-                    .padding(.bottom, 6)
+                    .padding(.bottom, icon == nil ? 14 : 6)
                     .transition(.opacity)
             }
         }
@@ -675,7 +709,13 @@ private struct ChatUserText: View {
                 }
             if expanded || fullHeight > limitedHeight + 1 {
                 Button(expanded ? "收起" : "显示更多") {
-                    layoutChange { expanded.toggle() }
+                    if expanded {
+                        var transaction = Transaction(animation: nil)
+                        transaction.disablesAnimations = true
+                        withTransaction(transaction) { expanded = false }
+                    } else {
+                        layoutChange { expanded = true }
+                    }
                 }
                 .font(.footnote.weight(.medium))
                 .buttonStyle(.plain)
@@ -702,6 +742,25 @@ private struct ChatScrollRequest: Equatable {
 @MainActor
 private final class ChatScrollDriver {
     weak var scrollView: UIScrollView?
+
+    func clampAfterShrink() {
+        guard let view = scrollView, !view.isTracking, !view.isDragging else { return }
+        let inset = view.adjustedContentInset
+        let bottom = max(-inset.top, view.contentSize.height + inset.bottom - view.bounds.height)
+        if view.contentOffset.y > bottom + 1 { moveToBottom(animated: false) }
+    }
+
+    @discardableResult
+    func moveToBottom(animated: Bool) -> Bool {
+        guard let view = scrollView else { return false }
+        let inset = view.adjustedContentInset
+        let bottom = max(-inset.top, view.contentSize.height + inset.bottom - view.bounds.height)
+        guard !view.isTracking && !view.isDragging else { return false }
+        if abs(view.contentOffset.y - bottom) > 1 {
+            view.setContentOffset(CGPoint(x: -inset.left, y: bottom), animated: animated)
+        }
+        return true
+    }
 }
 
 private struct ChatScrollProbe: UIViewRepresentable {
@@ -1093,7 +1152,7 @@ private struct ChatImageGallery: View {
             }
         }
         .preferredColorScheme(.dark)
-        .interactiveDismissDisabled(zoomed)
+        .interactiveDismissDisabled(true)
         .accessibilityAction(.escape) { dismiss() }
         .onChange(of: selectedID) { _, _ in zoomed = false }
     }
@@ -1123,6 +1182,8 @@ private struct ChatGalleryPagingBounds: UIViewRepresentable {
                 while let candidate = parent {
                     if let pager = candidate as? UIScrollView {
                         pager.bounces = false
+                        pager.isDirectionalLockEnabled = true
+                        pager.alwaysBounceVertical = false
                         break
                     }
                     parent = candidate.superview
@@ -1454,10 +1515,7 @@ struct WorkspaceChat: View {
         .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { _, width in
             viewportWidth = width
         }
-        .overlay(alignment: .top) {
-            FarlinkStatusBanner(text: connectionError ?? (loadingRevision != nil && messages == nil ? "正在同步信息…" : nil),
-                                busy: connectionError == nil)
-        }
+        .preference(key: ChatConnectionNotice.self, value: connectionError)
         .navigationTitle(session.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
@@ -1557,7 +1615,7 @@ struct WorkspaceChat: View {
                 camera = false
             }.ignoresSafeArea()
         }
-        .photosPicker(isPresented: $photoPicker, selection: $selectedPhotos, maxSelectionCount: 4, matching: .images)
+        .photosPicker(isPresented: $photoPicker, selection: $selectedPhotos, maxSelectionCount: 4, matching: .any(of: [.images, .videos]))
         .onChange(of: photoPicker) { _, open in
             if !open && selectedPhotos.isEmpty { restoreComposerFocus() }
         }
@@ -1567,8 +1625,17 @@ struct WorkspaceChat: View {
             for item in selectedPhotos {
                 guard !Task.isCancelled, draftAttachments.count < 4 else { break }
                 do {
-                    if let bytes = try await item.loadTransferable(type: Data.self) { await stageImageData(bytes) }
-                } catch where !Task.isCancelled { self.error = "无法读取所选照片。" }
+                    if item.supportedContentTypes.contains(where: { $0.conforms(to: .movie) }) {
+                        if let video = try await item.loadTransferable(type: ChatPickedVideo.self) {
+                            defer { try? FileManager.default.removeItem(at: video.url.deletingLastPathComponent()) }
+                            await stageFile(video.url)
+                        }
+                    } else if let bytes = try await item.loadTransferable(type: Data.self) {
+                        await stageImageData(bytes)
+                    }
+                } catch let failure as CocoaError where failure.code == .fileReadTooLarge {
+                    self.error = "单个视频最大 20 MB。"
+                } catch where !Task.isCancelled { self.error = "无法读取所选照片或视频。" }
                 catch {}
             }
         }
@@ -1671,7 +1738,7 @@ struct WorkspaceChat: View {
             ])) ?? Data()
             if name.hasPrefix("draft-upload") { draftProgress["fixture-draft-photo"] = 0.62 }
         }
-        options = .init(models: [.init(id: "fixture", name: "GPT-6.2 Astra", isDefault: true, defaultEffort: "medium",
+        options = .init(models: [.init(id: "fixture", name: name == "configuration" ? "GPT-6.1 Terra" : "GPT-6.2 Astra", isDefault: true, defaultEffort: "medium",
             efforts: ["minimal", "low", "medium", "high", "xhigh"], speeds: [.init(id: "fast", name: "快速")])],
             skills: ["创建图像", "绘图", "Figma", "Template Creator"].enumerated().map { index, title in
                 .init(id: "skill-\(index)", name: title, detail: "")
@@ -1945,7 +2012,7 @@ struct WorkspaceChat: View {
                 window.isHidden = false
                 keyboardProbe = window
             }
-        case "configuration": configuration = true
+        case "configuration": modelID = "fixture"; configuration = true
         case "file-review":
             if let changes = timeline.first(where: { $0.changes != nil })?.changes {
                 fileReview = .init(id: "fixture-turn", changes: changes)
@@ -1962,7 +2029,7 @@ struct WorkspaceChat: View {
         case "gallery-unloaded":
             let unloaded = ChatImageReference(id: "fixture-unloaded", name: "加载中的演示图片")
             setGallery(.init(id: unloaded.id, images: [picture, unloaded]))
-        case "long", "active", "activity-expanded", "history-top", "history-loaded": requestScroll(to: "chat-transcript-top", anchor: .top)
+        case "long", "active", "activity-expanded", "activity-collapsed", "history-top", "history-loaded": requestScroll(to: "chat-transcript-top", anchor: .top)
         case "approval", "question", "question-answer", "delivery", "delivery-confirmed", "bubble-card": requestScroll(to: "chat-transcript-bottom", anchor: .bottom)
         default: break
         }
@@ -2093,7 +2160,6 @@ struct WorkspaceChat: View {
             .background { ChatScrollProbe(driver: scrollDriver).allowsHitTesting(false).accessibilityHidden(true) }
         }
         .defaultScrollAnchor(.bottom, for: .initialOffset)
-        .defaultScrollAnchor(followingLatest ? .bottom : nil, for: .sizeChanges)
         .onChange(of: messages != nil || !timeline.isEmpty, initial: true) { _, loaded in
             guard loaded, initialScrollPending else { return }
             initialScrollPending = false
@@ -2108,7 +2174,11 @@ struct WorkspaceChat: View {
         .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.01) { visible in
             visibleTurns = visible
         }
-        .onScrollGeometryChange(for: ScrollGeometry.self) { $0 } action: { _, geometry in
+        .onScrollGeometryChange(for: ScrollGeometry.self) { $0 } action: { previous, geometry in
+            if previous.contentSize.height != geometry.contentSize.height && !userScrolling {
+                if followingLatest { scrollDriver.moveToBottom(animated: false) }
+                else if geometry.contentSize.height < previous.contentSize.height { scrollDriver.clampAfterShrink() }
+            }
             updateBottomState(geometry)
         }
         .onScrollPhaseChange { _, phase, context in
@@ -2206,16 +2276,16 @@ struct WorkspaceChat: View {
                     composerAction
                 }
                 }
+                .simultaneousGesture(DragGesture(minimumDistance: 16).onEnded { value in
+                    guard composerFocused, value.translation.height > 42,
+                          value.translation.height > abs(value.translation.width) * 1.5 else { return }
+                    closeComposer()
+                })
             }
             .padding(.horizontal, 2)
             .padding(.vertical, expanded ? 4 : 3)
             .background(Color(uiColor: .systemBackground).opacity(0.72), in: composerShape)
             .glassEffect(.regular, in: composerShape)
-            .simultaneousGesture(DragGesture(minimumDistance: 16).onEnded { value in
-                guard composerFocused, value.translation.height > 42,
-                      value.translation.height > abs(value.translation.width) * 1.5 else { return }
-                closeComposer()
-            })
             .animation(reduceMotion ? nil : expanded ? .easeOut(duration: 0.25) : .easeInOut(duration: 0.18), value: expanded)
             .opacity(composerPanel == .effort ? 0 : 1)
         }
@@ -2316,12 +2386,15 @@ struct WorkspaceChat: View {
                                         .clipShape(RoundedRectangle(cornerRadius: 12))
                                 }
                             } else {
-                                VStack(spacing: 4) {
-                                    Image("OpenAIFile").resizable().scaledToFit().frame(width: 20, height: 20)
-                                    Text(item.name).font(.caption2).lineLimit(2)
+                                Button { Task { await previewDraftFile(item) } } label: {
+                                    VStack(spacing: 4) {
+                                        Image("OpenAIFile").resizable().scaledToFit().frame(width: 20, height: 20)
+                                        Text(item.name).font(.caption2).lineLimit(2)
+                                    }
+                                    .frame(width: 84, height: 108)
+                                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
                                 }
-                                .frame(width: 84, height: 108)
-                                .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+                                .buttonStyle(.plain)
                             }
                         }
                         .overlay { draftUploadRing(item.id) }
@@ -2340,6 +2413,8 @@ struct WorkspaceChat: View {
                 .padding(.leading, 8)
             }
             .scrollIndicators(.hidden)
+            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+            .clipped()
         }
         if let thumb = UIImage(data: draftJPEG) {
             HStack(spacing: 6) {
@@ -2406,7 +2481,7 @@ struct WorkspaceChat: View {
                         }
                         openPicker { camera = true }
                     }
-                    attachmentAction("照片", icon: "OpenAIImageSquare") { openPicker { photoPicker = true } }
+                    attachmentAction("照片和视频", icon: "OpenAIImageSquare") { openPicker { photoPicker = true } }
                     attachmentAction("文件", icon: "OpenAIPaperclipAttach") { openPicker { filePicker = true } }
                     attachmentAction("插件", icon: "OpenAIPlugin") { showPanel(.plugins) }
                     if (running || externalRunning), hasDraft, pendingID.isEmpty {
@@ -2574,6 +2649,8 @@ struct WorkspaceChat: View {
                 }
                 .defaultScrollAnchor(.trailing, for: .alignment)
                 .scrollIndicators(.hidden)
+                .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                .clipped()
             }
             if !visibleText.isEmpty || !attachments.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
@@ -2603,7 +2680,7 @@ struct WorkspaceChat: View {
                 .background(FarlinkTheme.action.opacity(colorScheme == .dark ? 0.42 : 0.14),
                             in: RoundedRectangle(cornerRadius: 22, style: .circular))
                 .overlay(alignment: .topLeading) {
-                    if waiting { deliveryIndicator.offset(x: -22, y: 3) }
+                    if waiting { deliveryIndicator.offset(x: -22, y: 15) }
                 }
             }
         }
@@ -2625,52 +2702,57 @@ struct WorkspaceChat: View {
             .flatMap { $0.files ?? [] })).sorted()
         let changes = combinedChanges(turn.rows)
         if let first { timelineEntry(first) }
-        if !steps.isEmpty || active || turn.rows.last?.turnDurationMs != nil {
-            let duration = turn.rows.last?.turnDurationMs
-            let started = active ? turn.rows.last?.turnStartedAt : nil
-            let title = active ? "已处理" : "用时 " + (duration.map(chatElapsed) ?? "未记录")
-            ChatDisclosure(title: title, icon: nil, initiallyExpanded: active || captureExpanded, liveStart: started) {
-                VStack(alignment: .leading, spacing: 12) {
-                    ForEach(ChatTurn.batches(steps)) { batch in
-                        if batch.rows.first?.kind == "activity" {
-                            ChatDisclosure(title: batchTitle(batch.rows), icon: batchIcon(batch.rows), initiallyExpanded: captureExpanded) {
-                                VStack(alignment: .leading, spacing: 5) {
-                                    ForEach(batch.rows) { activityEntry($0) }
+        let hasDisclosure = !steps.isEmpty || active || turn.rows.last?.turnDurationMs != nil
+        VStack(alignment: .leading, spacing: 0) {
+            if hasDisclosure {
+                let duration = turn.rows.last?.turnDurationMs
+                let started = active ? turn.rows.last?.turnStartedAt : nil
+                let title = active ? "已处理" : "用时 " + (duration.map(chatElapsed) ?? "未记录")
+                ChatDisclosure(title: title, icon: nil, initiallyExpanded: active || captureExpanded, liveStart: started) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        ForEach(ChatTurn.batches(steps)) { batch in
+                            if batch.rows.first?.kind == "activity" {
+                                ChatDisclosure(title: batchTitle(batch.rows), icon: batchIcon(batch.rows), initiallyExpanded: captureExpanded) {
+                                    VStack(alignment: .leading, spacing: 5) {
+                                        ForEach(batch.rows) { activityEntry($0) }
+                                    }
                                 }
+                            } else if let row = batch.rows.first {
+                                timelineEntry(row)
                             }
-                        } else if let row = batch.rows.first {
-                            timelineEntry(row)
                         }
                     }
                 }
             }
-        }
-        if let final {
-            timelineEntry(final)
-            if let text = final.text, !text.isEmpty {
-                HStack(spacing: 0) {
-                    Button { UIPasteboard.general.string = text } label: {
-                        chatIcon("OpenAICopy", label: "复制")
-                    }
-                    Menu {
-                        Button {
-                            if speech.isSpeaking { speech.stopSpeaking(at: .immediate) }
-                            else {
-                                let utterance = AVSpeechUtterance(string: text)
-                                utterance.prefersAssistiveTechnologySettings = true
-                                speech.speak(utterance)
+            if let final {
+                VStack(alignment: .leading, spacing: 16) {
+                    timelineEntry(final)
+                    if let text = final.text, !text.isEmpty {
+                        HStack(spacing: 0) {
+                            Button { UIPasteboard.general.string = text } label: {
+                                chatIcon("OpenAICopy", label: "复制")
                             }
-                        } label: { Label("朗读或停止朗读", image: "OpenAISpeak") }
-                        ShareLink(item: text) { Label("共享", image: "OpenAIShare") }
-                        if openSession != nil, turn.rows.last?.turnStatus == "completed" {
-                            Button { queueTurnAction(.fork, turnID: turn.id) } label: {
-                                Label("分支到新聊天", systemImage: "arrow.triangle.branch")
-                            }
+                            Menu {
+                                Button {
+                                    if speech.isSpeaking { speech.stopSpeaking(at: .immediate) }
+                                    else {
+                                        let utterance = AVSpeechUtterance(string: text)
+                                        utterance.prefersAssistiveTechnologySettings = true
+                                        speech.speak(utterance)
+                                    }
+                                } label: { Label("朗读或停止朗读", image: "OpenAISpeak") }
+                                ShareLink(item: text) { Label("共享", image: "OpenAIShare") }
+                                if openSession != nil, turn.rows.last?.turnStatus == "completed" {
+                                    Button { queueTurnAction(.fork, turnID: turn.id) } label: {
+                                        Label("分支到新聊天", systemImage: "arrow.triangle.branch")
+                                    }
+                                }
+                            } label: { chatIcon("OpenAIDotsHorizontal", label: "更多消息操作") }
                         }
-                    } label: { chatIcon("OpenAIDotsHorizontal", label: "更多消息操作") }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
+                    }
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
             }
         }
         if !active, turn.rows.last?.turnStatus == "completed", !changes.isEmpty {
@@ -2907,7 +2989,9 @@ struct WorkspaceChat: View {
     private func jumpToBottom() {
         followingLatest = true
         userScrolling = false
-        requestScroll(to: "chat-transcript-bottom", anchor: .bottom, animated: true)
+        if !scrollDriver.moveToBottom(animated: !reduceMotion) {
+            requestScroll(to: "chat-transcript-bottom", anchor: .bottom, animated: true)
+        }
     }
 
     private func requestScroll(to target: String, anchor: UnitPoint, animated: Bool = false) {
@@ -2956,7 +3040,10 @@ struct WorkspaceChat: View {
     }
 
     private var runError: String? {
-        switch run?.status {
+        if run?.errorCode == "CODEX_LOGIN_REQUIRED" {
+            return "电脑上的 Codex 登录已失效。请在电脑上重新登录后再试。"
+        }
+        return switch run?.status {
         case "uncertain": "暂时无法确认消息是否送达。请先核对会话记录。"
         case "failed": "这次执行失败。请检查电脑上的 Codex 登录与运行状态。"
         case "interrupted": "已停止执行。"
@@ -3047,5 +3134,7 @@ struct WorkspaceChat: View {
         externalRunning = false
         externalTurnId = nil
     }
+
+    private func previewDraftFile(_ item: ChatAttachmentDraft) async {}
 
 }

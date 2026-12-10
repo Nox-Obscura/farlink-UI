@@ -103,8 +103,12 @@ struct ChatModelConfiguration: View {
                     Spacer()
                     Picker("模型", selection: $model) {
                         Text("默认").tag("")
-                        ForEach(models) { Text($0.name).tag($0.id) }
-                    }.labelsHidden()
+                        ForEach(models) { Text($0.name).lineLimit(1).tag($0.id) }
+                    }
+                    .labelsHidden()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                    .layoutPriority(1)
                 }
                 .frame(minHeight: 56)
                 Divider()

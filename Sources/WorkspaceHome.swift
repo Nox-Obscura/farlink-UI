@@ -52,6 +52,7 @@ private enum WorkspaceDestination: Hashable {
     var pairing: WorkspacePairing?
     var deviceBusy = false
     var connectionUnconfirmed = true
+    var chatConnectionError: String?
     private var catalogs: [String: [WorkspaceSession]] = [:]
     private var observedDevices: Set<String> = []
     private var chatPreferences: [String: HomeChatPreference] = [:]
@@ -139,6 +140,18 @@ struct WorkspaceHome: View {
     @State private var state = WorkspaceState()
     @State private var tab = WorkspaceTab.codex
     @State private var codexPath: [WorkspaceDestination] = []
+    @State private var foregroundSync = false
+    @State private var hasActivated = false
+    @State private var resumeSync = false
+
+    private var isSearching: Bool { tab == .codex && codexPath.last == .search }
+
+    private var bannerText: String? {
+        if foregroundSync, state.loading {
+            return state.connectionUnconfirmed ? "正在连接 Farlink…" : "正在同步信息…"
+        }
+        return state.chatConnectionError ?? state.error
+    }
 
     var body: some View {
         TabView(selection: $tab) {
@@ -163,8 +176,24 @@ struct WorkspaceHome: View {
                 }
             }
         }
+        .overlay(alignment: .top) {
+            FarlinkStatusBanner(text: bannerText, busy: foregroundSync && state.loading, hidden: isSearching)
+                .padding(.top, 54)
+        }
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            if phase == .background { resumeSync = true }
+        }
         .task(id: scenePhase) {
-            if scenePhase == .active { await state.refresh(flow) }
+            guard scenePhase == .active, !hasActivated || resumeSync else { return }
+            hasActivated = true
+            resumeSync = false
+            foregroundSync = true
+            state.chatConnectionError = nil
+            defer {
+                foregroundSync = false
+                if Task.isCancelled { resumeSync = true }
+            }
+            await state.refresh(flow)
         }
     }
 
@@ -186,6 +215,9 @@ struct WorkspaceHome: View {
                 }
             case let .session(device, entry):
                 WorkspaceChat(device: device, session: entry, flow: flow, openSession: openSession)
+                    .onPreferenceChange(ChatConnectionNotice.self) { notice in
+                        if tab == .codex, codexPath.last == target { state.chatConnectionError = notice }
+                    }
                     .task { await state.markRead(entry, device: device, account: account.id) }
                     .onDisappear { Task { await state.markRead(entry, device: device, account: account.id) } }
             }
@@ -284,17 +316,12 @@ private struct WorkspaceDashboard: View {
             switch ProcessInfo.processInfo.environment["FARLINK_CHAT_CAPTURE"] {
             case "new-menu": creation = .menu
             case "new-chat": creation = .chat
-            case "new-projects": creation = .projects
+            case "new-projects": creation = .chat
             case "new-folder": creation = .folders
             default: break
             }
         }
         #endif
-        .overlay(alignment: .top) {
-            FarlinkStatusBanner(text: state.loading
-                ? (state.connectionUnconfirmed ? "正在连接 Farlink…" : "正在同步信息…")
-                : (state.sessions.isEmpty ? nil : state.error), busy: state.loading)
-        }
         .task(id: scenePhase) {
             guard scenePhase == .active else { return }
             while !Task.isCancelled {
@@ -329,22 +356,19 @@ private struct WorkspaceDashboard: View {
             case .chat:
                 creationSheet("新建对话") {
                     creationRow("在默认工作区新建", icon: "OpenAIDesktop") { submitCreation(["projectId": "default"]) }
-                    creationRow("在现有项目新建", icon: "OpenAIFolder") { advance(to: .projects) }
-                }
-            case .projects:
-                NavigationStack {
-                    List {
+                    Picker(selection: Binding(get: { "" }, set: { projectID in
+                        if !projectID.isEmpty { submitCreation(["projectId": projectID]) }
+                    })) {
+                        Text(projectChoices.isEmpty ? "暂无项目" : "选择项目").tag("")
                         ForEach(projectChoices, id: \.id) { project in
-                            creationRow(project.name, icon: "OpenAIFolder") { submitCreation(["projectId": project.id]) }
+                            Text(project.name).lineLimit(1).tag(project.id)
                         }
+                    } label: {
+                        Label("在现有项目新建", image: "OpenAIFolder")
                     }
-                    .overlay {
-                        if projectChoices.isEmpty { ContentUnavailableView("暂无项目", image: "OpenAIFolder") }
-                    }
-                    .navigationTitle("选择项目")
-                    .navigationBarTitleDisplayMode(.inline)
+                    .pickerStyle(.menu)
+                    .disabled(projectChoices.isEmpty)
                 }
-                .presentationDetents([.medium, .large])
             case .folders:
                 NavigationStack {
                     WorkspaceFolderPicker(folder: nil, load: loadProjectFolders, create: submitCreation)
@@ -623,6 +647,7 @@ struct WorkspaceSettings: View {
 struct FarlinkStatusBanner: View {
     let text: String?
     var busy = false
+    var hidden = false
     @AppStorage("farlink.inAppBanners") private var enabled = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -631,7 +656,7 @@ struct FarlinkStatusBanner: View {
 
     var body: some View {
         Group {
-            if enabled, let visibleText {
+            if enabled, !hidden, let visibleText {
                 HStack(spacing: 10) {
                     if visibleBusy {
                         ProgressView().controlSize(.small)
@@ -641,8 +666,7 @@ struct FarlinkStatusBanner: View {
                     Text(visibleText).font(.subheadline.weight(.medium)).lineLimit(2)
                     Spacer(minLength: 4)
                     Button { self.visibleText = nil } label: {
-                        Image("OpenAIX").resizable().scaledToFit().frame(width: 17, height: 17)
-                            .frame(width: 44, height: 44)
+                        FarlinkCircledClose().frame(width: 44, height: 44)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("关闭提示")
@@ -676,6 +700,14 @@ struct FarlinkStatusBanner: View {
             visibleBusy = busy
             visibleText = text
         }
+    }
+}
+
+struct FarlinkCircledClose: View {
+    var body: some View {
+        Image("OpenAIX").resizable().scaledToFit().frame(width: 15, height: 15)
+            .foregroundStyle(.white).frame(width: 25, height: 25)
+            .background(Color(white: 0.36), in: Circle())
     }
 }
 
@@ -1179,9 +1211,7 @@ private struct WorkspaceSearch<MenuActions: View>: View {
                     .focused($focused).submitLabel(.search).onSubmit { focused = false }
                 if !query.isEmpty {
                     Button { query = "" } label: {
-                        Image("OpenAIX").resizable().scaledToFit().frame(width: 15, height: 15)
-                            .foregroundStyle(.white).frame(width: 25, height: 25)
-                            .background(Color(white: 0.36), in: Circle()).frame(width: 38, height: 44)
+                        FarlinkCircledClose().frame(width: 38, height: 44)
                     }.buttonStyle(.plain).accessibilityLabel("清除搜索文字")
                 }
             }
@@ -1273,7 +1303,7 @@ struct WorkspaceOfflineCapture: View {
 }
 
 private enum WorkspaceCreation: String, Identifiable {
-    case menu, chat, projects, folders
+    case menu, chat, folders
     var id: Self { self }
 }
 
