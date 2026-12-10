@@ -185,6 +185,7 @@ struct WorkspaceHome: View {
         }
         .task(id: scenePhase) {
             guard scenePhase == .active, !hasActivated || resumeSync else { return }
+            let firstActivation = !hasActivated
             hasActivated = true
             resumeSync = false
             foregroundSync = true
@@ -202,7 +203,7 @@ struct WorkspaceHome: View {
             #endif
             defer {
                 foregroundSync = false
-                if Task.isCancelled { resumeSync = true }
+                if firstActivation && Task.isCancelled { hasActivated = false }
             }
             await state.refresh(flow)
         }

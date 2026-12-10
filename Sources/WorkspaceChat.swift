@@ -751,9 +751,34 @@ private struct ChatScrollRequest: Equatable {
 
 @MainActor
 private final class ChatScrollDriver {
-    weak var scrollView: UIScrollView?
+    private(set) weak var scrollView: UIScrollView?
+    private var sizeObservation: NSKeyValueObservation?
+    private var pendingCorrection = false
+    var followsLatest: (() -> Bool)?
 
-    func clampAfterShrink() {
+    func observe(_ view: UIScrollView) {
+        guard view !== scrollView else { return }
+        scrollView = view
+        sizeObservation = view.observe(\.contentSize, options: [.old, .new]) { [weak self] _, change in
+            guard let previous = change.oldValue, let current = change.newValue, current.height != previous.height else { return }
+            // UIKit emits content-size changes during layout. Use its committed
+            // viewport after SwiftUI finishes applying the same layout.
+            MainActor.assumeIsolated { self?.correctAfterLayout() }
+        }
+    }
+
+    private func correctAfterLayout() {
+        guard !pendingCorrection else { return }
+        pendingCorrection = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            pendingCorrection = false
+            if followsLatest?() == true { moveToBottom(animated: false) }
+            else { clampAfterShrink() }
+        }
+    }
+
+    private func clampAfterShrink() {
         guard let view = scrollView, !view.isTracking, !view.isDragging else { return }
         let inset = view.adjustedContentInset
         let bottom = max(-inset.top, view.contentSize.height + inset.bottom - view.bounds.height)
@@ -766,7 +791,7 @@ private final class ChatScrollDriver {
         let inset = view.adjustedContentInset
         let bottom = max(-inset.top, view.contentSize.height + inset.bottom - view.bounds.height)
         guard !view.isTracking && !view.isDragging else { return false }
-        if abs(view.contentOffset.y - bottom) > 1 {
+        if abs(view.contentOffset.y - bottom) > 1 || abs(view.contentOffset.x + inset.left) > 1 {
             view.setContentOffset(CGPoint(x: -inset.left, y: bottom), animated: animated)
         }
         return true
@@ -775,15 +800,17 @@ private final class ChatScrollDriver {
 
 private struct ChatScrollProbe: UIViewRepresentable {
     let driver: ChatScrollDriver
+    let followsLatest: () -> Bool
 
     func makeUIView(context: Context) -> Probe {
         let view = Probe()
-        view.driver = driver
+        updateUIView(view, context: context)
         return view
     }
 
     func updateUIView(_ view: Probe, context: Context) {
         view.driver = driver
+        driver.followsLatest = followsLatest
     }
 
     final class Probe: UIView {
@@ -795,7 +822,7 @@ private struct ChatScrollProbe: UIViewRepresentable {
             var current = superview
             while let view = current {
                 if let scroll = view as? UIScrollView {
-                    driver?.scrollView = scroll
+                    driver?.observe(scroll)
                     return
                 }
                 current = view.superview
@@ -1781,6 +1808,11 @@ struct WorkspaceChat: View {
                     turnID: "fixture-next"))
             }
         }
+        if name == "activity-collapsed" || name == "activity-expanded" {
+            timeline = [row("divider-user", kind: "user", text: "请核对分隔线。"),
+                        row("divider-comment", kind: "assistant", text: "先检查整个思考区的上下间距。", phase: "commentary"),
+                        row("divider-reply", kind: "assistant", text: "展开或收起时，分隔线与相邻文字保持相同间距。", phase: "final_answer")]
+        }
         if name == "git-view" {
             showingWorkspace = true
         }
@@ -2168,7 +2200,12 @@ struct WorkspaceChat: View {
             .frame(width: max(1, width), alignment: .center)
             .padding(.top, 14)
             .clipped()
-            .background { ChatScrollProbe(driver: scrollDriver).allowsHitTesting(false).accessibilityHidden(true) }
+            .background {
+                ChatScrollProbe(driver: scrollDriver) { [following = $followingLatest, scrolling = $userScrolling] in
+                    following.wrappedValue && !scrolling.wrappedValue
+                }
+                .allowsHitTesting(false).accessibilityHidden(true)
+            }
         }
         .defaultScrollAnchor(.bottom, for: .initialOffset)
         .onChange(of: messages != nil || !timeline.isEmpty, initial: true) { _, loaded in
@@ -2185,11 +2222,7 @@ struct WorkspaceChat: View {
         .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.01) { visible in
             visibleTurns = visible
         }
-        .onScrollGeometryChange(for: ScrollGeometry.self) { $0 } action: { previous, geometry in
-            if previous.contentSize.height != geometry.contentSize.height && !userScrolling {
-                if followingLatest { scrollDriver.moveToBottom(animated: false) }
-                else if geometry.contentSize.height < previous.contentSize.height { scrollDriver.clampAfterShrink() }
-            }
+        .onScrollGeometryChange(for: ScrollGeometry.self) { $0 } action: { _, geometry in
             updateBottomState(geometry)
         }
         .onScrollPhaseChange { _, phase, context in
