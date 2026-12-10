@@ -37,6 +37,10 @@ sys.exit("No supported iOS 26 iPhone simulator is installed")
 defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool NO
 xcrun simctl boot "$sim" || xcrun simctl list devices booted | grep -q "$sim"
 xcrun simctl bootstatus "$sim" -b
+for key in DidShowContinuousPathIntroduction DidShowGestureKeyboardIntroduction KeyboardDidShowProductivityTutorial UIKeyboardDidShowInternationalInfoIntroduction; do
+    xcrun simctl spawn "$sim" defaults write com.apple.keyboard.preferences "$key" -bool true
+done
+xcrun simctl spawn "$sim" defaults write com.apple.keyboard.ContinuousPath DidShowContinuousPathIntroduction -bool true
 xcrun simctl status_bar "$sim" override --time '15:26' --dataNetwork wifi \
     --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 80
 xcrun simctl install "$sim" "$app"
@@ -66,16 +70,7 @@ if [[ "$state" == dark-home ]]; then
                 sleep 1
             done
             test -f "$data/farlink-replay-ready"
-            xcrun simctl io "$sim" recordVideo --codec=h264 --force "$out/scroll-replay.mp4" >"$out/recordVideo.txt" 2>&1 &
-            recording_pid=$!
-            sleep 1
-            touch "$data/farlink-replay-start"
-            for second in {1..30}; do
-                if [[ -f "$data/farlink-replay-done" ]]; then break; fi
-                sleep 1
-            done
-            kill -INT "$recording_pid"
-            wait "$recording_pid" || true
+            python3 scripts/record-replay.py "$sim" "$data" "$out"
             cp "$data/scroll-replay.csv" "$data/scroll-replay.txt" "$out/"
             cat "$out/scroll-replay.txt"
             xcrun swiftc -parse-as-library scripts/check-recording.swift -o "$work/check-recording"
