@@ -958,6 +958,7 @@ private struct ChatImageGallery: View {
                         }, toggleControls: {
                             withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) { controlsVisible.toggle() }
                         })
+                        .background { ChatGalleryPagingBounds().allowsHitTesting(false) }
                         .tag(reference.id)
                 }
             }
@@ -992,6 +993,31 @@ private struct ChatImageGallery: View {
     private func controlIcon(_ name: String) -> some View {
         Image(name).resizable().scaledToFit().frame(width: 22, height: 22)
             .foregroundStyle(.white).frame(width: 34, height: 34)
+    }
+}
+
+private struct ChatGalleryPagingBounds: UIViewRepresentable {
+    func makeUIView(context: Context) -> Probe { Probe() }
+    func updateUIView(_ view: Probe, context: Context) { view.disableEdgeBounce() }
+
+    final class Probe: UIView {
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            disableEdgeBounce()
+        }
+
+        func disableEdgeBounce() {
+            DispatchQueue.main.async { [weak self] in
+                var parent = self?.superview
+                while let candidate = parent {
+                    if let pager = candidate as? UIScrollView, pager.isPagingEnabled {
+                        pager.bounces = false
+                        break
+                    }
+                    parent = candidate.superview
+                }
+            }
+        }
     }
 }
 
@@ -1073,6 +1099,7 @@ private struct ChatGalleryZoom: UIViewRepresentable {
             minimumZoomScale = 1
             maximumZoomScale = 4
             contentInsetAdjustmentBehavior = .never
+            bounces = false
             showsHorizontalScrollIndicator = false
             showsVerticalScrollIndicator = false
             panGestureRecognizer.isEnabled = false
@@ -1123,6 +1150,10 @@ private struct ChatGalleryZoom: UIViewRepresentable {
             let vertical = max(0, bounds.height - contentSize.height) / 2
             let centering = UIEdgeInsets(top: vertical, left: horizontal, bottom: vertical, right: horizontal)
             if centering != contentInset { contentInset = centering }
+            if zoomScale <= 1, !isZooming {
+                let centered = CGPoint(x: -horizontal, y: -vertical)
+                if contentOffset != centered { contentOffset = centered }
+            }
         }
 
         @objc private func singleTap() { onTap?() }
@@ -1157,6 +1188,10 @@ struct WorkspaceChat: View {
     @AppStorage private var pendingTurnID: String
     @AppStorage private var draftJPEG: Data
     @AppStorage private var attachmentMetadata: Data
+    @State private var draftProgress: [String: Double] = [:]
+    @State private var draftExpiry: [String: Date] = [:]
+    @State private var draftUploads: [String: Task<Bool, Error>] = [:]
+    @State private var stagingAvailable = true
     @AppStorage private var modelID: String
     @AppStorage private var effort: String
     @AppStorage private var speed: String
@@ -1501,13 +1536,15 @@ struct WorkspaceChat: View {
             liveOutputs = [.init(id: "cmd", turnId: "fixture-turn", text: "Swift 6\nTarget: arm64-apple-ios26.0\n命令输出持续更新。")]
         }
         attachmentMetadata = Data()
-        if name == "multi-attachments" || name == "draft-preview" {
+        draftProgress = [:]
+        if ["multi-attachments", "draft-preview", "draft-uploading", "draft-upload-preview"].contains(name) {
             let preview = UIImage(named: "FarlinkMark")?.jpegData(compressionQuality: 0.75)
             attachmentMetadata = (try? JSONEncoder().encode([
                 ChatAttachmentDraft(id: "fixture-draft-photo", name: "照片.jpg", thumbnail: preview),
                 ChatAttachmentDraft(id: "draft-pdf", name: "报告.pdf", thumbnail: nil),
                 ChatAttachmentDraft(id: "draft-table", name: "数据.csv", thumbnail: nil),
             ])) ?? Data()
+            if name.hasPrefix("draft-upload") { draftProgress["fixture-draft-photo"] = 0.62 }
         }
         options = .init(models: [.init(id: "fixture", name: "GPT-6.2 Astra", isDefault: true, defaultEffort: "medium",
             efforts: ["minimal", "low", "medium", "high", "xhigh"], speeds: [.init(id: "fast", name: "快速")])],
@@ -1670,7 +1707,7 @@ struct WorkspaceChat: View {
             turnAction = .init(id: "fixture-action", turnID: "fixture-turn", kind: .undo)
         case "approval-diff", "mcp-form":
             inspectedRequest = chatRequests.first
-        case "draft-preview":
+        case "draft-preview", "draft-upload-preview":
             openDraftGallery("fixture-draft-photo", thumbnail: UIImage(named: "FarlinkMark"))
         case "gallery":
             setGallery(.init(id: secondImage.id, images: [picture, secondImage],
@@ -1715,13 +1752,16 @@ struct WorkspaceChat: View {
                                                 .clipShape(RoundedRectangle(cornerRadius: 9))
                                         }
                                         ForEach(message.attachments) { item in
-                                            if let bytes = item.thumbnail, let image = UIImage(data: bytes) {
-                                                Image(uiImage: image).resizable().scaledToFill()
-                                                    .frame(width: 102, height: 102)
-                                                    .clipShape(RoundedRectangle(cornerRadius: 9))
-                                            } else {
-                                                Label(item.name, image: "OpenAIFile").font(.footnote).lineLimit(1)
+                                            Group {
+                                                if let bytes = item.thumbnail, let image = UIImage(data: bytes) {
+                                                    Image(uiImage: image).resizable().scaledToFill()
+                                                        .frame(width: 102, height: 102)
+                                                        .clipShape(RoundedRectangle(cornerRadius: 9))
+                                                } else {
+                                                    Label(item.name, image: "OpenAIFile").font(.footnote).lineLimit(1)
+                                                }
                                             }
+                                            .overlay { draftUploadRing(item.id) }
                                         }
                                     }
                                 }
@@ -2018,6 +2058,7 @@ struct WorkspaceChat: View {
                                 .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
                             }
                         }
+                        .overlay { draftUploadRing(item.id) }
                         .overlay(alignment: .topTrailing) {
                             Button { Task { await removeAttachment(item) } } label: {
                                 Image("OpenAIX").resizable().scaledToFit().frame(width: 12, height: 12)
@@ -2054,6 +2095,23 @@ struct WorkspaceChat: View {
             }
             .buttonStyle(.plain)
             .disabled(!pendingID.isEmpty)
+        }
+    }
+
+    @ViewBuilder
+    private func draftUploadRing(_ id: String) -> some View {
+        if let progress = draftProgress[id] {
+            ZStack {
+                Circle().fill(.black.opacity(0.48))
+                Circle().stroke(.white.opacity(0.35), lineWidth: 2.5).padding(5)
+                Circle().trim(from: 0, to: max(0.03, min(1, progress)))
+                    .stroke(.white, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                    .rotationEffect(.degrees(-90)).padding(5)
+            }
+            .frame(width: 32, height: 32)
+            .allowsHitTesting(false)
+            .accessibilityLabel("上传进度")
+            .accessibilityValue("\(Int(progress * 100))%")
         }
     }
 
