@@ -41,16 +41,19 @@ struct CheckRecording {
         let height = CVPixelBufferGetHeight(picture)
         let strideBytes = CVPixelBufferGetBytesPerRow(picture)
         var ink = 0
+        var paper = 0
+        var samples = 0
         // Exclude keyboard, composer, banners, navigation and scroll button.
         for y in stride(from: height * 19 / 100, to: height * 78 / 100, by: 4) {
             for x in stride(from: width * 7 / 100, to: width * 93 / 100, by: 4) {
                 let i = y * strideBytes + x * 4
+                samples += 1
+                if min(bytes[i], bytes[i + 1], bytes[i + 2]) > 220 { paper += 1 }
                 if max(bytes[i], bytes[i + 1], bytes[i + 2]) < 170 {
                     ink += 1
-                    if ink >= 32 { return true }
                 }
             }
         }
-        return false
+        return ink >= 32 && paper > samples / 4
     }
 }

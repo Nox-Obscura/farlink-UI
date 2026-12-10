@@ -92,9 +92,14 @@ if [[ "$state" == dark-home ]]; then
             cp "$data/scroll-replay.csv" "$data/scroll-replay.txt" "$data/scroll-replay.mp4" "$out/"
             cat "$out/scroll-replay.txt"
             xcrun swiftc -parse-as-library scripts/check-recording.swift -o "$work/check-recording"
-            frame_ok=true
-            "$work/check-recording" "$out/scroll-replay.mp4" | tee "$out/scroll-replay-frames.txt" || frame_ok=false
-            [[ "$(cat "$data/farlink-replay-done")" == passed && "$frame_ok" == true ]]
+            if ! "$work/check-recording" "$out/scroll-replay.mp4" | tee "$out/scroll-replay-frames.txt"; then
+                echo "::error::Dynamic simulator footage did not meet the frame or visibility requirement"
+                exit 1
+            fi
+            if [[ "$(cat "$data/farlink-replay-done")" != passed ]]; then
+                echo "::error::Transcript geometry assertions failed"
+                exit 1
+            fi
         else
             for second in {1..70}; do
                 if [[ -f "$data/farlink-reopen-done" ]]; then break; fi

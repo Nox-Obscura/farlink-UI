@@ -841,7 +841,9 @@ private final class ChatReplayRecording {
         if let context {
             context.translateBy(x: 0, y: size.height)
             context.scaleBy(x: 1, y: -1)
-            (window.layer.presentation() ?? window.layer).render(in: context)
+            UIGraphicsPushContext(context)
+            window.drawHierarchy(in: CGRect(origin: .zero, size: size), afterScreenUpdates: false)
+            UIGraphicsPopContext()
         }
         CVPixelBufferUnlockBaseAddress(buffer, [])
         guard context != nil else { return }

@@ -1117,7 +1117,7 @@ private struct WorkspaceSearch<MenuActions: View>: View {
         .safeAreaInset(edge: .bottom, spacing: 0) { searchDock }
         .toolbar(.hidden, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)
-        .task {
+        .task(id: device) {
             #if CHAT_CAPTURE
             if ProcessInfo.processInfo.environment["FARLINK_CHAT_CAPTURE"] == "search-closed" {
                 category = .chat
@@ -1125,6 +1125,8 @@ private struct WorkspaceSearch<MenuActions: View>: View {
                 return
             }
             #endif
+            guard device != nil else { return }
+            await Task.yield()
             focused = true
         }
         .task(id: SearchInput(device: device, query: term, chats: sessions.map(\.id))) {

@@ -13,9 +13,31 @@ struct ChatMarkdown: View {
         case table([[String]])
     }
 
+    private final class Parsed: NSObject {
+        let blocks: [Block]
+        init(_ blocks: [Block]) { self.blocks = blocks }
+    }
+
+    private final class Inline: NSObject {
+        let value: AttributedString
+        init(_ value: AttributedString) { self.value = value }
+    }
+
+    private static let parsed = NSCache<NSString, Parsed>()
+    private static let inline = NSCache<NSString, Inline>()
+
+    private var blocks: [Block] {
+        let key = text as NSString
+        if let saved = Self.parsed.object(forKey: key) { return saved.blocks }
+        let blocks = Self.parse(text)
+        Self.parsed.totalCostLimit = 2_000_000
+        Self.parsed.setObject(Parsed(blocks), forKey: key, cost: max(1, text.utf8.count))
+        return blocks
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            ForEach(Array(Self.parse(text).enumerated()), id: \.offset) { _, block in
+            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
                 switch block {
                 case .prose(let body): styled(body).font(.system(size: 20)).lineSpacing(6).textSelection(.enabled)
                 case .title(let title, let level):
@@ -45,8 +67,12 @@ struct ChatMarkdown: View {
             source = source.replacingOccurrences(of: "](<\(file.href)>)", with: "](\(url))")
                 .replacingOccurrences(of: "](\(file.href))", with: "](\(url))")
         }
+        let key = source as NSString
+        if let saved = Self.inline.object(forKey: key) { return Text(saved.value) }
         let styled = (try? AttributedString(markdown: source,
             options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
+        Self.inline.totalCostLimit = 2_000_000
+        Self.inline.setObject(Inline(styled), forKey: key, cost: max(1, source.utf8.count))
         return Text(styled)
     }
 
