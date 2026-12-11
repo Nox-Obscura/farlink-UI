@@ -61,6 +61,12 @@ private struct WorkspaceMobileRoster: Decodable, Sendable {
     let limit: Int?
     let devices: [WorkspaceMobileGrant]
 }
+
+private struct WorkspaceSharedReviewPresenter: ViewModifier {
+    let flow: AuthFlow
+    let enabled: Bool
+    func body(content: Content) -> some View { content }
+}
 @MainActor @Observable final class WorkspaceState {
     func historyScopes(_ account: String) -> [ChatDiskCache.Scope] { [] }
     var devices: [WorkspaceDevice] = []
@@ -185,6 +191,8 @@ struct WorkspaceHome: View {
         .task(id: scenePhase) {
             if scenePhase == .active { await flow.refreshProfile() }
         }
+        .modifier(WorkspaceSharedReviewPresenter(flow: flow, enabled: scenePhase == .active &&
+            state.devices.contains(where: { $0.managedOwner == true })))
         .task(id: scenePhase) {
             guard scenePhase == .active else { return }
             if !hasActivated || resumeSync {
@@ -1179,6 +1187,9 @@ struct WorkspaceDevicesPage: View {
     @State private var awaitingMobileTicket: String?
     @State private var roster: WorkspaceMobileRoster?
     @State private var removeMobile: WorkspaceMobileGrant?
+    @State private var enterSharedCode = false
+    @State private var sharedCode = ""
+    @State private var sharedCodeError: String?
 
     private func authorizationDate(_ device: WorkspaceDevice) -> String {
         guard let authorizedAt = device.authorizedAt else { return "授权日期不可用" }
@@ -1378,6 +1389,24 @@ struct WorkspaceDevicesPage: View {
         }
         .task { await loadPlan() }
         .task(id: awaitingMobileTicket) { if let awaitingMobileTicket { await waitForPairing(awaitingMobileTicket) } }
+        .sheet(isPresented: $enterSharedCode) {
+            NavigationStack {
+                Form {
+                    Section {
+                        TextField("六位验证码", text: $sharedCode).keyboardType(.numberPad).textContentType(.oneTimeCode)
+                        if let sharedCodeError { Text(sharedCodeError).foregroundStyle(.secondary) }
+                    } footer: { Text("请输入所有者在 Farlink 上看到的验证码。五分钟内有效，最多可输错五次。") }
+                    Button("验证设备") { Task { await verifySharedCode() } }
+                        .disabled(approving || sharedCode.utf8.count != 6 || !sharedCode.utf8.allSatisfy { (48...57).contains($0) })
+                }
+                .navigationTitle("输入授权验证码")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { awaitingMobileTicket = nil; enterSharedCode = false }
+                } }
+            }
+            .interactiveDismissDisabled()
+        }
     }
 
     private func loadPlan() async { plan = WorkspaceMemberPlan(label: "Free") }
@@ -1387,6 +1416,8 @@ struct WorkspaceDevicesPage: View {
     private func revokeMobile(_ id: String, on computer: String) async { removeMobile = nil }
 
     private func waitForPairing(_ ticket: String) async { awaitingMobileTicket = nil }
+
+    private func verifySharedCode() async { enterSharedCode = false }
 
     private func inspectTicket() { if ticket != nil { approval = DesktopAuthorization() } }
 

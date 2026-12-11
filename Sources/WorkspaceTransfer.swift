@@ -12,6 +12,9 @@ struct WorkspaceTransferContent: View {
     let progress: Double?
     let notice: String?
     let canRetry: Bool
+    @Binding var text: String
+    let sendingText: Bool
+    let sendText: () -> Void
     let chooseFile: () -> Void
     let refresh: () -> Void
     let download: (WorkspaceTransferFile) -> Void
@@ -32,13 +35,19 @@ struct WorkspaceTransferContent: View {
                             Button("取消发送", role: .destructive, action: discard).disabled(!device.online || progress != nil)
                         }
                     }
+                    Section("发送文字") {
+                        TextField("输入要复制到电脑的文字", text: $text, axis: .vertical)
+                            .lineLimit(2...5)
+                        Button(sendingText ? "正在发送…" : "复制到 Windows 剪贴板", action: sendText)
+                            .disabled(!device.online || sendingText || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
                     Section("从电脑接收") {
                         if !device.online {
                             Text("电脑暂未连接").foregroundStyle(.secondary)
-                        } else if loading {
+                        } else if files.isEmpty && loading {
                             ProgressView().accessibilityLabel("正在读取文件")
                         } else if files.isEmpty {
-                            Text("在电脑的 Farlink 设置中打开「待发送文件夹」，将文件放进去。").foregroundStyle(.secondary)
+                            Text("在 Windows 资源管理器中右键单击文件，选择「发送到 Farlink 手机」。").foregroundStyle(.secondary)
                         } else {
                             ForEach(files) { file in
                                 Button { download(file) } label: {
@@ -74,6 +83,7 @@ struct WorkspaceTransfer: View {
                               platform: "Windows", authorizedVia: nil),
                 files: [.init(id: "demo-file", name: "设计稿.pdf", size: 310000)],
                 loading: false, progress: nil, notice: nil, canRetry: false,
+                text: .constant(""), sendingText: false, sendText: {},
                 chooseFile: {}, refresh: {}, download: { _ in }, retry: {}, discard: {})
         }
     }
