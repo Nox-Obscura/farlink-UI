@@ -2376,18 +2376,7 @@ struct WorkspaceChat: View {
             .padding(.top, 14)
             .clipped()
             .background {
-                ChatScrollProbe(driver: scrollDriver, followsLatest: { [following = $followingLatest, scrolling = $userScrolling] in
-                    following.wrappedValue && !scrolling.wrappedValue
-                }, updateAtBottom: { [bottom = $atBottom] value in
-                    if bottom.wrappedValue != value { bottom.wrappedValue = value }
-                }, updateLegacyGesture: { [bottom = $atBottom, following = $followingLatest, scrolling = $userScrolling] in
-                    active, atEnd in
-                    if #available(iOS 18, *) { return }
-                    scrolling.wrappedValue = active
-                    bottom.wrappedValue = atEnd
-                    following.wrappedValue = !active && atEnd
-                })
-                .allowsHitTesting(false).accessibilityHidden(true)
+                transcriptScrollProbe().allowsHitTesting(false).accessibilityHidden(true)
             }
         }
         .modifier(ChatScrollCallbacks(driver: scrollDriver, atBottom: $atBottom,
@@ -2405,6 +2394,22 @@ struct WorkspaceChat: View {
         }
         .scrollDismissesKeyboard(.never)
         }
+    }
+
+    private func transcriptScrollProbe() -> some View {
+        let following = $followingLatest
+        let scrolling = $userScrolling
+        let bottom = $atBottom
+        return ChatScrollProbe(driver: scrollDriver,
+            followsLatest: { following.wrappedValue && !scrolling.wrappedValue },
+            updateAtBottom: { value in
+                if bottom.wrappedValue != value { bottom.wrappedValue = value }
+            }, updateLegacyGesture: { active, atEnd in
+                if #available(iOS 18, *) { return }
+                scrolling.wrappedValue = active
+                bottom.wrappedValue = atEnd
+                following.wrappedValue = !active && atEnd
+            })
     }
 
     @ViewBuilder
