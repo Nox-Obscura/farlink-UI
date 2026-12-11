@@ -3207,6 +3207,7 @@ struct WorkspaceChat: View {
     }
 
     private var runError: String? {
+        guard !running, !externalRunning else { return nil }
         if run?.errorCode == "CODEX_USAGE_LIMIT" { return nil }
         if run?.errorCode == "CODEX_LOGIN_REQUIRED" {
             return "电脑上的 Codex 登录已失效。请在电脑上重新登录后再试。"
@@ -3214,7 +3215,12 @@ struct WorkspaceChat: View {
         return switch run?.status {
         case "uncertain": "暂时无法确认消息是否送达。请先核对会话记录。"
         case "failed": "这次执行失败。请检查电脑上的 Codex 登录与运行状态。"
-        case "interrupted": "已停止执行。"
+        case "interrupted":
+            if let latestTurn = timeline.last?.turnId, let runTurn = run?.turnId, latestTurn != runTurn {
+                nil
+            } else {
+                "已停止执行。"
+            }
         default: nil
         }
     }

@@ -40,7 +40,7 @@ struct FarlinkAvatar: View {
 
     static func tabImage(_ data: Data?) -> UIImage? {
         guard let data, let source = UIImage(data: data), source.size.width > 0, source.size.height > 0 else { return nil }
-        let size = CGSize(width: 28, height: 28)
+        let size = CGSize(width: 38, height: 38)
         let scale = max(size.width / source.size.width, size.height / source.size.height)
         let width = source.size.width * scale
         let height = source.size.height * scale
@@ -386,22 +386,19 @@ struct AccountHome: View {
         List {
             Section {
                 PhotosPicker(selection: $photo, matching: .images) {
-                    VStack(spacing: 13) {
-                        FarlinkAvatar(imageData: flow.profile?.avatar)
-                            .frame(width: 96, height: 96)
-                            .overlay(alignment: .bottomTrailing) {
-                                Image("OpenAICamera").resizable().scaledToFit()
-                                    .frame(width: 17, height: 17)
-                                    .foregroundStyle(.white)
-                                    .frame(width: 29, height: 29)
-                                    .background(accent, in: Circle())
-                                    .overlay { Circle().strokeBorder(Color(uiColor: .systemGroupedBackground), lineWidth: 2) }
-                            }
-                        Text("更换头像").font(.body.weight(.medium))
-                    }
-                    .frame(maxWidth: .infinity)
-                    .foregroundStyle(accent)
+                    FarlinkAvatar(imageData: flow.profile?.avatar)
+                        .frame(width: 96, height: 96)
+                        .overlay(alignment: .bottomTrailing) {
+                            Image("OpenAICamera").resizable().scaledToFit()
+                                .frame(width: 17, height: 17)
+                                .foregroundStyle(.white)
+                                .frame(width: 29, height: 29)
+                                .background(accent, in: Circle())
+                                .overlay { Circle().strokeBorder(Color(uiColor: .systemGroupedBackground), lineWidth: 2) }
+                        }
+                        .frame(maxWidth: .infinity)
                 }
+                .accessibilityLabel("更换头像")
                 .buttonStyle(.plain)
                 .disabled(saving)
                 .contextMenu {

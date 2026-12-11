@@ -58,7 +58,7 @@ states="${FARLINK_CAPTURE_STATES:-compact focused effort configuration attachmen
 prepare_keyboard=false
 for state in $states; do
     case "$state" in
-        workspace-tabs|profile-settings|cached-images|app-icons|quota-chat) ;;
+        workspace-tabs|workspace-files|workspace-transfer|profile-settings|cached-images|app-icons|quota-chat) ;;
         *) prepare_keyboard=true ;;
     esac
 done

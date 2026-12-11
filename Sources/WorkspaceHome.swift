@@ -166,13 +166,11 @@ struct WorkspaceHome: View {
                 }
             }
             Tab("互传", image: "OpenAICompareArrows", value: WorkspaceTab.transfer) {
-                ContentUnavailableView {
-                    Label("互传尚未开放", image: "OpenAICompareArrows")
-                }
+                WorkspaceTransfer(state: state, flow: flow)
             }
             Tab("文件", image: "OpenAIFile", value: WorkspaceTab.files) {
-                ContentUnavailableView {
-                    Label("文件尚未开放", image: "OpenAIFile")
+                NavigationStack {
+                    WorkspaceEmptyPage(title: "文件", message: "文件尚未开放", icon: "OpenAIFile")
                 }
             }
             Tab(value: WorkspaceTab.settings, role: .search) {
@@ -214,6 +212,10 @@ struct WorkspaceHome: View {
             }
             #if CHAT_CAPTURE
             let fixture = ProcessInfo.processInfo.environment["FARLINK_CHAT_CAPTURE"]
+            if fixture == "workspace-files" || fixture == "workspace-transfer" {
+                tab = fixture == "workspace-files" ? .files : .transfer
+                return
+            }
             if fixture?.hasPrefix("banner-") == true {
                 if fixture == "banner-settings" { tab = .settings }
                 if fixture == "banner-search" { codexPath = [.search] }
@@ -263,6 +265,26 @@ struct WorkspaceHome: View {
 
 private enum WorkspaceTab: Hashable {
     case codex, transfer, files, settings
+}
+
+struct WorkspaceEmptyPage: View {
+    let title: String
+    let message: String
+    let icon: String
+
+    var body: some View {
+        VStack(spacing: 18) {
+            Image(icon).resizable().scaledToFit()
+                .frame(width: 68, height: 68)
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            Text(message).font(.title2.bold()).multilineTextAlignment(.center)
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+        .navigationTitle(title)
+    }
 }
 
 private struct WorkspaceDashboard: View {
