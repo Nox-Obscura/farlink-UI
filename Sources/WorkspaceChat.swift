@@ -1891,6 +1891,9 @@ struct WorkspaceChat: View {
         let picture = ChatImageReference(id: name == "image-unavailable" ? "fixture-missing" : "fixture-image", name: "验收示例")
         if name != "image-unavailable", let image = UIImage(named: "FarlinkMark") { imageCache[device + ":" + session.id + ":" + picture.id] = image }
         let secondImage = ChatImageReference(id: "fixture-photo-two", name: "Farlink 标识")
+        if name == "message-images", let wordmark = UIImage(named: "FarlinkWordmark") {
+            imageCache[device + ":" + session.id + ":" + secondImage.id] = wordmark
+        }
         let active = ["active", "active-draft", "live", "scroll-replay"].contains(name)
         func row(_ id: String, kind: String, text: String? = nil, title: String? = nil,
                  phase: String? = nil, images: [ChatImageReference] = [], turnID: String = "fixture-turn") -> ChatTimelineRow {
@@ -1955,7 +1958,9 @@ struct WorkspaceChat: View {
         """
         let prompt = name == "long" ? String(repeating: "这是用于对照长消息折叠的文本。", count: 14) : "帮我比较这三个名称。"
         if name != "empty" {
-            timeline = [row("user", kind: "user", text: prompt, images: name == "gallery" ? [picture, secondImage] : ["image", "image-unavailable"].contains(name) ? [picture] : []),
+            let pictures = ["gallery", "message-images"].contains(name) ? [picture, secondImage]
+                : ["image", "image-unavailable"].contains(name) ? [picture] : []
+            timeline = [row("user", kind: "user", text: prompt, images: pictures),
                         row("note", kind: "assistant", text: "我先核对候选项。", phase: "commentary"),
                         row("cmd", kind: "activity", title: "执行命令"),
                         row("view", kind: "activity", title: "查看图片", images: [picture]),
@@ -2261,7 +2266,7 @@ struct WorkspaceChat: View {
         case "gallery-unloaded":
             let unloaded = ChatImageReference(id: "fixture-unloaded", name: "加载中的演示图片")
             setGallery(.init(id: unloaded.id, images: [picture, unloaded]))
-        case "long", "active", "activity-expanded", "activity-collapsed", "history-top", "history-loaded": requestScroll(to: "chat-transcript-top", anchor: .top)
+        case "long", "active", "activity-expanded", "activity-collapsed", "history-top", "history-loaded", "message-images": requestScroll(to: "chat-transcript-top", anchor: .top)
         case "approval", "question", "question-answer", "delivery", "delivery-confirmed", "bubble-card": requestScroll(to: "chat-transcript-bottom", anchor: .bottom)
         default: break
         }
@@ -2495,8 +2500,7 @@ struct WorkspaceChat: View {
             }
             .padding(.horizontal, 2)
             .padding(.vertical, expanded ? 4 : 3)
-            .background(Color(uiColor: .systemBackground).opacity(0.72), in: composerShape)
-            .farlinkGlass(in: composerShape)
+            .farlinkComposerSurface(in: composerShape)
             .animation(reduceMotion ? nil : expanded ? .easeOut(duration: 0.25) : .easeInOut(duration: 0.18), value: expanded)
             .opacity(composerPanel == .effort ? 0 : 1)
         }
@@ -2868,13 +2872,9 @@ struct WorkspaceChat: View {
         let visibleText = text.replacingOccurrences(of: "[ \\t\\r\\n]+$", with: "", options: .regularExpression)
         return VStack(alignment: .trailing, spacing: 8) {
             if !images.isEmpty {
-                ScrollView(.horizontal) {
-                    HStack(spacing: 6) { imageButtons(images, batchID: batchID ?? "message", thumbnailSide: 102) }
+                FarlinkMessageAttachmentStrip {
+                    imageButtons(images, batchID: batchID ?? "message", thumbnailSide: 102)
                 }
-                .farlinkTrailingScrollAnchor()
-                .scrollIndicators(.hidden)
-                .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-                .clipped()
             }
             if !visibleText.isEmpty || !attachments.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
@@ -3121,31 +3121,25 @@ struct WorkspaceChat: View {
     @ViewBuilder
     private func outgoingAttachments(_ message: ChatOutgoingMessage) -> some View {
         if !message.attachments.isEmpty || message.jpegPreview != nil {
-            ScrollView(.horizontal) {
-                HStack(spacing: 6) {
-                    if let bytes = message.jpegPreview, let image = UIImage(data: bytes) {
-                        Image(uiImage: image).resizable().scaledToFill()
+            FarlinkMessageAttachmentStrip {
+                if let bytes = message.jpegPreview, let image = UIImage(data: bytes) {
+                    Image(uiImage: image).resizable().scaledToFill()
+                        .frame(width: 102, height: 102)
+                        .clipShape(RoundedRectangle(cornerRadius: 9))
+                }
+                ForEach(message.attachments) { item in
+                    Group {
+                        if let bytes = item.thumbnail, let image = UIImage(data: bytes) {
+                            Image(uiImage: image).resizable().scaledToFill()
                             .frame(width: 102, height: 102)
                             .clipShape(RoundedRectangle(cornerRadius: 9))
-                    }
-                    ForEach(message.attachments) { item in
-                        Group {
-                            if let bytes = item.thumbnail, let image = UIImage(data: bytes) {
-                                Image(uiImage: image).resizable().scaledToFill()
-                                    .frame(width: 102, height: 102)
-                                    .clipShape(RoundedRectangle(cornerRadius: 9))
-                            } else {
-                                Label(item.name, image: "OpenAIFile").font(.footnote).lineLimit(1)
-                            }
+                        } else {
+                            Label(item.name, image: "OpenAIFile").font(.footnote).lineLimit(1)
                         }
-                        .overlay { draftUploadRing(item.id) }
                     }
+                    .overlay { draftUploadRing(item.id) }
                 }
             }
-            .farlinkTrailingScrollAnchor()
-            .scrollIndicators(.hidden)
-            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-            .clipped()
         }
     }
 

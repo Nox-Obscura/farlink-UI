@@ -274,17 +274,7 @@ struct WorkspaceHome: View {
                 NavigationStack(path: $settingsPath) {
                     destinations(WorkspaceSettings(state: state, checkForUpdate: checkForUpdate))
                 }
-                .tabItem {
-                    Label {
-                        Text("设置")
-                    } icon: {
-                        if let avatar = FarlinkAvatar.tabImage(flow.profile?.avatar) {
-                            Image(uiImage: avatar).renderingMode(.original)
-                        } else {
-                            Image("OpenAIUser")
-                        }
-                    }
-                }
+                .tabItem { Label("设置", image: "OpenAISettingsCog") }
                 .tag(WorkspaceTab.settings)
             }
         }
