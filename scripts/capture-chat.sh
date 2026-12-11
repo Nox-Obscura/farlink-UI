@@ -51,10 +51,20 @@ sys.exit("No supported iOS 26 iPhone simulator is installed")
 defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool NO
 simctl boot "$sim" || simctl list devices booted | grep -q "$sim"
 simctl bootstatus "$sim" -b
-for key in DidShowContinuousPathIntroduction DidShowGestureKeyboardIntroduction KeyboardDidShowProductivityTutorial UIKeyboardDidShowInternationalInfoIntroduction; do
-    simctl spawn "$sim" defaults write com.apple.keyboard.preferences "$key" -bool true
+states="${FARLINK_CAPTURE_STATES:-compact focused effort configuration attachments plugins closed active activity-expanded image long offline empty dark}"
+prepare_keyboard=false
+for state in $states; do
+    case "$state" in
+        workspace-tabs|profile-settings|cached-images|app-icons) ;;
+        *) prepare_keyboard=true ;;
+    esac
 done
-simctl spawn "$sim" defaults write com.apple.keyboard.ContinuousPath DidShowContinuousPathIntroduction -bool true
+if $prepare_keyboard; then
+    for key in DidShowContinuousPathIntroduction DidShowGestureKeyboardIntroduction KeyboardDidShowProductivityTutorial UIKeyboardDidShowInternationalInfoIntroduction; do
+        simctl spawn "$sim" defaults write com.apple.keyboard.preferences "$key" -bool true
+    done
+    simctl spawn "$sim" defaults write com.apple.keyboard.ContinuousPath DidShowContinuousPathIntroduction -bool true
+fi
 simctl status_bar "$sim" override --time '15:26' --dataNetwork wifi \
     --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 80
 simctl install "$sim" "$app"
@@ -62,7 +72,7 @@ simctl ui "$sim" appearance light
 simctl list devices booted > "$out/environment.txt"
 bundle='app.farlink.ui-preview'
 xcrun swiftc scripts/check-screenshot.swift -o "$work/check-screenshot"
-for state in ${FARLINK_CAPTURE_STATES:-compact focused effort configuration attachments plugins closed active activity-expanded image long offline empty dark}; do
+for state in $states; do
     fixture="$state"
     if [[ "$state" == dark ]]; then
         xcrun simctl ui "$sim" appearance dark
