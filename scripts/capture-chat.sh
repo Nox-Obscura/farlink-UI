@@ -6,7 +6,10 @@ work="$(mktemp -d)"
 sim=''
 simctl() {
     local limit=50
-    if [[ "$1" == bootstatus ]]; then limit=240; fi
+    case "$1" in
+        bootstatus) limit=240 ;;
+        install|launch|io) limit=150 ;;
+    esac
     printf 'Simulator command: %s\n' "$1" >&2
     python3 -c 'import os,signal,subprocess,sys
 limit=int(sys.argv[1])

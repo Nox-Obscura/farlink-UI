@@ -367,7 +367,7 @@ struct AccountHome: View {
     @State private var nameDraft = ""
     @State private var profileError: String?
     @State private var saving = false
-    private var name: String { flow.profile?.account.name ?? account.name }
+    @MainActor private var name: String { flow.profile?.account.name ?? account.name }
 
     var body: some View {
         List {
