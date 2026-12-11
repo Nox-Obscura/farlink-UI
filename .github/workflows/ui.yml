@@ -12,6 +12,10 @@ on:
         description: Optional affected UI states for a follow-up verification
         type: string
         default: ''
+      simulator_os:
+        type: choice
+        options: ['26', '18', '17']
+        default: '26'
 permissions:
   contents: read
 jobs:
@@ -33,9 +37,21 @@ jobs:
           PY
       - name: Compile SwiftUI and capture actual iPhone Simulator screens
         env:
+          FARLINK_SIMULATOR_MAJOR: ${{ inputs.simulator_os || '26' }}
           FARLINK_CAPTURE_STATES: ${{ inputs.states || 'compact focused effort configuration attachments plugins active paused activity-expanded gallery gallery-unloaded live-home dark-home projects-home reading-stream reading-keyboard reading-dismissed reading-reconnect reading-bottom delivery delivery-confirmed question question-answer git-view file-review multi-attachments draft-preview draft-uploading draft-upload-preview image-unavailable devices settings notification-settings landscape' }}
         run: |
           [[ "$FARLINK_CAPTURE_STATES" =~ ^[a-z0-9\ -]+$ ]]
+          if ! xcrun simctl list runtimes available | grep -q "iOS $FARLINK_SIMULATOR_MAJOR\."; then
+            case "$FARLINK_SIMULATOR_MAJOR" in
+              17) xcodebuild -downloadPlatform iOS -buildVersion 17.5 ;;
+              18) xcodebuild -downloadPlatform iOS -buildVersion 18.5 ;;
+              *) exit 1 ;;
+            esac
+          fi
+          if ! xcrun simctl list devices available | grep -q "^-- iOS $FARLINK_SIMULATOR_MAJOR\."; then
+            runtime="$(xcrun simctl list runtimes available -j | python3 -c 'import json,sys; print(next(r["identifier"] for r in json.load(sys.stdin)["runtimes"] if r["isAvailable"] and r["version"].startswith(sys.argv[1] + ".") and "iOS" in r["identifier"]))' "$FARLINK_SIMULATOR_MAJOR")"
+            xcrun simctl create "iPhone 15 Pro" com.apple.CoreSimulator.SimDeviceType.iPhone-15-Pro "$runtime"
+          fi
           bash scripts/capture-chat.sh
       - name: Record completed screenshot provenance
         if: success()

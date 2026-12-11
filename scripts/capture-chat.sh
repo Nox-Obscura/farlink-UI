@@ -30,10 +30,12 @@ app="$work/Farlink.app"
 out="$PWD/build/chat-captures"
 mkdir -p "$app" "$out"
 sdk="$(xcrun --sdk iphonesimulator --show-sdk-path)"
+minimum="$(plutil -extract MinimumOSVersion raw Info.plist)"
+runtime_major="${FARLINK_SIMULATOR_MAJOR:-26}"
 xcrun --sdk iphonesimulator swiftc -D CHAT_CAPTURE -swift-version 6 -module-name Farlink -sdk "$sdk" \
-    -target "$(uname -m)-apple-ios26.0-simulator" -parse-as-library Sources/*.swift -o "$app/Farlink"
+    -target "$(uname -m)-apple-ios$minimum-simulator" -parse-as-library Sources/*.swift -o "$app/Farlink"
 xcrun --sdk iphonesimulator actool Assets.xcassets --compile "$app" --app-icon AppIcon --alternate-app-icon AppIconWhite --alternate-app-icon AppIconBlack \
-    --platform iphonesimulator --minimum-deployment-target 26.0 --target-device iphone \
+    --platform iphonesimulator --minimum-deployment-target "$minimum" --target-device iphone \
     --output-partial-info-plist "$work/asset-info.plist"
 cp Info.plist "$app/Info.plist"
 /usr/libexec/PlistBuddy -c "Merge $work/asset-info.plist" "$app/Info.plist"
@@ -43,14 +45,15 @@ codesign --force --sign - "$app"
 sim="$(simctl list devices available -j | python3 -c '
 import json,sys
 devices=json.load(sys.stdin)["devices"]
-for name in ["iPhone 16 Pro", "iPhone 17 Pro", "iPhone 17", "iPhone 16"]:
+major=sys.argv[1]
+for name in ["iPhone 16 Pro", "iPhone 17 Pro", "iPhone 17", "iPhone 16", "iPhone 15 Pro", "iPhone 15"]:
     for runtime, group in devices.items():
-        if "iOS-26" in runtime:
+        if runtime.rsplit(".", 1)[-1].startswith("iOS-" + major + "-"):
             for device in group:
                 if device["name"] == name:
                     print(device["udid"]); sys.exit(0)
-sys.exit("No supported iOS 26 iPhone simulator is installed")
-')"
+sys.exit("No supported iOS " + major + " iPhone simulator is installed")
+' "$runtime_major")"
 defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool NO
 simctl boot "$sim" || simctl list devices booted | grep -q "$sim"
 simctl bootstatus "$sim" -b

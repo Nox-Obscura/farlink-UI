@@ -25,7 +25,7 @@
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>MinimumOSVersion</key>
-	<string>26.0</string>
+	<string>17.0</string>
 	<key>NSCameraUsageDescription</key>
 	<string>使用相机扫描 Farlink 登录二维码或在聊天中拍摄附件。</string>
 	<key>NSMicrophoneUsageDescription</key>

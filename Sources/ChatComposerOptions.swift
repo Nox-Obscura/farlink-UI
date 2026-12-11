@@ -53,7 +53,7 @@ struct ChatEffortControl: View {
             let length = max(1, geometry.size.width - 72)
             let knobX = 36 + length * CGFloat(selected) / CGFloat(last)
             ZStack(alignment: .leading) {
-                Capsule().fill(Color(uiColor: .systemBackground).opacity(0.78)).glassEffect(.regular, in: Capsule())
+                Capsule().fill(Color(uiColor: .systemBackground).opacity(0.78)).farlinkGlass(in: Capsule())
                 Capsule().fill(accent)
                     .frame(width: knobX + 24 - 12, height: 48)
                     .offset(x: 12)

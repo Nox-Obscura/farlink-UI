@@ -10,6 +10,8 @@ struct WorkspaceDevice: Codable, Identifiable, Hashable, Sendable {
     let platform: String?
     let authorizedVia: String?
     var authorizedAt: Int64? = nil
+    var managed: Bool? = nil
+    var managedOwner: Bool? = nil
 }
 
 struct WorkspaceSession: Codable, Identifiable, Hashable, Sendable {
@@ -42,6 +44,22 @@ private struct HomeChatPreference: Codable, Sendable {
 private enum WorkspaceDestination: Hashable {
     case account, devices, search, appearance, historyCache, notifications
     case session(device: String, entry: WorkspaceSession)
+}
+
+private struct WorkspaceMemberPlan: Decodable, Sendable { let label: String }
+
+private struct WorkspaceMobileGrant: Decodable, Identifiable, Sendable {
+    let id: String
+    let name: String
+    let authorizedAt: Double
+    let online: Bool
+    let paused: Bool
+}
+
+private struct WorkspaceMobileRoster: Decodable, Sendable {
+    let active: Int
+    let limit: Int?
+    let devices: [WorkspaceMobileGrant]
 }
 @MainActor @Observable final class WorkspaceState {
     func historyScopes(_ account: String) -> [ChatDiskCache.Scope] { [] }
@@ -156,39 +174,7 @@ struct WorkspaceHome: View {
     }
 
     var body: some View {
-        TabView(selection: Binding(get: { tab }, set: { selected in
-            if selected == .settings { settingsPath.removeAll() }
-            tab = selected
-        })) {
-            Tab("Codex", image: "OpenAICode", value: WorkspaceTab.codex) {
-                NavigationStack(path: $codexPath) {
-                    destinations(WorkspaceDashboard(state: state, flow: flow, openSession: openSession))
-                }
-            }
-            Tab("互传", image: "OpenAICompareArrows", value: WorkspaceTab.transfer) {
-                WorkspaceTransfer(state: state, flow: flow)
-            }
-            Tab("文件", image: "OpenAIFile", value: WorkspaceTab.files) {
-                NavigationStack {
-                    WorkspaceEmptyPage(title: "文件", message: "文件尚未开放", icon: "OpenAIFile")
-                }
-            }
-            Tab(value: WorkspaceTab.settings, role: .search) {
-                NavigationStack(path: $settingsPath) {
-                    destinations(WorkspaceSettings(state: state, checkForUpdate: checkForUpdate))
-                }
-            } label: {
-                Label {
-                    Text("设置")
-                } icon: {
-                    if let avatar = FarlinkAvatar.tabImage(flow.profile?.avatar) {
-                        Image(uiImage: avatar).renderingMode(.original)
-                    } else {
-                        Image("OpenAIUser")
-                    }
-                }
-            }
-        }
+        tabs
         .overlay(alignment: .top) {
             FarlinkStatusBanner(text: bannerText, busy: foregroundSync && state.loading, hidden: isSearching)
                 .padding(.top, 54)
@@ -226,6 +212,80 @@ struct WorkspaceHome: View {
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(16)) } catch { return }
                 if !state.loading { await state.refresh(flow) }
+            }
+        }
+    }
+
+    private var selectedTab: Binding<WorkspaceTab> {
+        Binding(get: { tab }, set: { selected in
+            if selected == .settings { settingsPath.removeAll() }
+            tab = selected
+        })
+    }
+
+    @ViewBuilder
+    private var tabs: some View {
+        if #available(iOS 18, *) {
+            TabView(selection: selectedTab) {
+                Tab("Codex", image: "OpenAICode", value: WorkspaceTab.codex) {
+                    NavigationStack(path: $codexPath) {
+                        destinations(WorkspaceDashboard(state: state, flow: flow, openSession: openSession))
+                    }
+                }
+                Tab("互传", image: "OpenAICompareArrows", value: WorkspaceTab.transfer) {
+                    WorkspaceTransfer(state: state, flow: flow)
+                }
+                Tab("文件", image: "OpenAIFile", value: WorkspaceTab.files) {
+                    NavigationStack {
+                        WorkspaceEmptyPage(title: "文件", message: "文件尚未开放", icon: "OpenAIFile")
+                    }
+                }
+                Tab(value: WorkspaceTab.settings, role: .search) {
+                    NavigationStack(path: $settingsPath) {
+                        destinations(WorkspaceSettings(state: state, checkForUpdate: checkForUpdate))
+                    }
+                } label: {
+                    Label {
+                        Text("设置")
+                    } icon: {
+                        if let avatar = FarlinkAvatar.tabImage(flow.profile?.avatar) {
+                            Image(uiImage: avatar).renderingMode(.original)
+                        } else {
+                            Image("OpenAIUser")
+                        }
+                    }
+                }
+            }
+        } else {
+            TabView(selection: selectedTab) {
+                NavigationStack(path: $codexPath) {
+                    destinations(WorkspaceDashboard(state: state, flow: flow, openSession: openSession))
+                }
+                .tabItem { Label("Codex", image: "OpenAICode") }
+                .tag(WorkspaceTab.codex)
+                WorkspaceTransfer(state: state, flow: flow)
+                    .tabItem { Label("互传", image: "OpenAICompareArrows") }
+                    .tag(WorkspaceTab.transfer)
+                NavigationStack {
+                    WorkspaceEmptyPage(title: "文件", message: "文件尚未开放", icon: "OpenAIFile")
+                }
+                .tabItem { Label("文件", image: "OpenAIFile") }
+                .tag(WorkspaceTab.files)
+                NavigationStack(path: $settingsPath) {
+                    destinations(WorkspaceSettings(state: state, checkForUpdate: checkForUpdate))
+                }
+                .tabItem {
+                    Label {
+                        Text("设置")
+                    } icon: {
+                        if let avatar = FarlinkAvatar.tabImage(flow.profile?.avatar) {
+                            Image(uiImage: avatar).renderingMode(.original)
+                        } else {
+                            Image("OpenAIUser")
+                        }
+                    }
+                }
+                .tag(WorkspaceTab.settings)
             }
         }
     }
@@ -337,7 +397,7 @@ private struct WorkspaceDashboard: View {
                     } description: {
                         Text(state.error ?? (state.devices.isEmpty ? "配对后可查看电脑上的 Codex 会话。" : "启动电脑上的 Farlink 连接程序。"))
                     } actions: {
-                        NavigationLink("管理设备", value: WorkspaceDestination.devices).buttonStyle(.glass)
+                        NavigationLink("管理设备", value: WorkspaceDestination.devices).farlinkGlassButton()
                     }
                     .frame(minHeight: 340)
                 }
@@ -351,7 +411,7 @@ private struct WorkspaceDashboard: View {
                 Image("FarlinkWordmark").resizable().scaledToFit().frame(width: 128)
                     .accessibilityLabel("Farlink")
             }
-            .sharedBackgroundVisibility(.hidden)
+            .farlinkHideSharedBackground()
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button { creation = .menu } label: {
                     Image("OpenAIHomePlus").resizable().scaledToFit().frame(width: 24, height: 24)
@@ -734,7 +794,7 @@ struct FarlinkStatusBanner: View {
                         shape.fill(Color(uiColor: .secondarySystemGroupedBackground))
                     } else {
                         shape.fill(Color(uiColor: .systemBackground).opacity(0.7))
-                            .glassEffect(.regular, in: shape)
+                            .farlinkGlass(in: shape)
                     }
                 }
                 .padding(.horizontal, 16)
@@ -1125,6 +1185,10 @@ struct WorkspaceDevicesPage: View {
     @State private var deviceDetail: WorkspaceDevice?
     @State private var rename = ""
     @State private var deviceMessage: String?
+    @State private var plan: WorkspaceMemberPlan?
+    @State private var awaitingMobileTicket: String?
+    @State private var roster: WorkspaceMobileRoster?
+    @State private var removeMobile: WorkspaceMobileGrant?
 
     private func authorizationDate(_ device: WorkspaceDevice) -> String {
         guard let authorizedAt = device.authorizedAt else { return "授权日期不可用" }
@@ -1133,6 +1197,7 @@ struct WorkspaceDevicesPage: View {
 
     var body: some View {
         List {
+            if let plan { LabeledContent("当前套餐", value: plan.label) }
             Section("电脑") {
                 ForEach(WorkspaceDeviceGroup.displayGroups(state.devices)) { group in
                     let device = group.primary
@@ -1223,9 +1288,9 @@ struct WorkspaceDevicesPage: View {
                             LabeledContent("操作系统", value: approval.platform)
                             LabeledContent("核对数字", value: approval.comparisonCode)
                         } footer: {
-                            Text("请确认这台电脑在你面前，并核对 Windows 窗口上的数字。确认后电脑会自动连接。")
+                            Text("请核对 Windows 窗口上的数字，再在电脑端确认授权。")
                         }
-                        Button("确认登录并连接") {
+                        Button(ticket?.hasPrefix("mobile:") == true ? "确认授权这台设备" : "确认登录并连接") {
                             if let ticket { approve(ticket, code: approval.comparisonCode) }
                         }
                         .disabled(approving)
@@ -1243,14 +1308,34 @@ struct WorkspaceDevicesPage: View {
         .sheet(item: $deviceDetail) { device in
             NavigationStack {
                 Form {
-                    TextField("电脑名称", text: $rename)
+                    if device.managedOwner != false { TextField("电脑名称", text: $rename) }
+                    else { LabeledContent("电脑名称", value: device.name) }
                     LabeledContent("状态", value: device.online ? "在线" : "离线")
                     if let platform = device.platform { LabeledContent("操作系统", value: platform) }
                     if let via = device.authorizedVia { LabeledContent("授权方式", value: via) }
                     LabeledContent("有效期", value: Date(timeIntervalSince1970: Double(device.expires) / 1000).formatted(date: .abbreviated, time: .omitted))
-                    Button("保存名称") { saveName(device.id) }
-                        .disabled(rename.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || rename.count > 80)
+                    if device.managedOwner != false {
+                        Button("保存名称") { saveName(device.id) }
+                            .disabled(rename.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || rename.count > 80)
+                    }
                     Button("解除绑定", role: .destructive) { remove = device }
+                    if let roster, device.managedOwner == true {
+                        Section("授权手机和平板") {
+                            LabeledContent("已使用席位", value: roster.limit.map { "\(roster.active)/\($0)" } ?? "\(roster.active)")
+                            ForEach(roster.devices) { mobile in
+                                HStack {
+                                    VStack(alignment: .leading) {
+                                        Text(mobile.name)
+                                        Text(Date(timeIntervalSince1970: mobile.authorizedAt / 1000), style: .date)
+                                            .font(.footnote).foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    Text(mobile.paused ? "已暂停" : mobile.online ? "在线" : "离线").foregroundStyle(.secondary)
+                                }
+                                .swipeActions { Button("撤销", role: .destructive) { removeMobile = mobile } }
+                            }
+                        }
+                    }
                     if let group = WorkspaceDeviceGroup.displayGroups(state.devices).first(where: { $0.primary.id == device.id }),
                        !group.otherAuthorizations.isEmpty {
                         Section("其他同名授权") {
@@ -1269,6 +1354,14 @@ struct WorkspaceDevicesPage: View {
                     }
                 }
                 .navigationTitle("设备详情")
+                .task(id: device.id) {
+                    roster = nil
+                    if device.managedOwner == true && device.managed == true { await loadRoster(device.id) }
+                }
+                .confirmationDialog("撤销设备授权？", isPresented: Binding(get: { removeMobile != nil },
+                    set: { if !$0 { removeMobile = nil } }), titleVisibility: .visible, presenting: removeMobile) { mobile in
+                        Button("撤销 \(mobile.name)", role: .destructive) { Task { await revokeMobile(mobile.id, on: device.id) } }
+                    }
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { deviceDetail = nil } } }
                 .alert("解除绑定", isPresented: Binding(get: { remove != nil }, set: { if !$0 { remove = nil } }),
                        presenting: remove) { selected in
@@ -1291,9 +1384,19 @@ struct WorkspaceDevicesPage: View {
             }
             Button("取消", role: .cancel) {}
         } message: { device in
-            Text("解除后，\(device.name) 将无法连接 Farlink。")
+            Text(device.managed == true ? "解除后，这台手机将无法连接该电脑。" : "解除后，\(device.name) 将无法连接 Farlink。")
         }
+        .task { await loadPlan() }
+        .task(id: awaitingMobileTicket) { if let awaitingMobileTicket { await waitForPairing(awaitingMobileTicket) } }
     }
+
+    private func loadPlan() async { plan = WorkspaceMemberPlan(label: "Free") }
+
+    private func loadRoster(_ id: String) async { roster = nil }
+
+    private func revokeMobile(_ id: String, on computer: String) async { removeMobile = nil }
+
+    private func waitForPairing(_ ticket: String) async { awaitingMobileTicket = nil }
 
     private func inspectTicket() { if ticket != nil { approval = DesktopAuthorization() } }
 
@@ -1448,7 +1551,7 @@ private struct WorkspaceSearch<MenuActions: View>: View {
                 }
             }
             .padding(.leading, 13).padding(.trailing, 5).frame(height: 50)
-            .glassEffect(.regular, in: Capsule())
+            .farlinkGlass(in: Capsule())
             .simultaneousGesture(DragGesture(minimumDistance: 18).onEnded {
                 if $0.translation.height > 23 && abs($0.translation.width) < $0.translation.height { focused = false }
             })
@@ -1457,7 +1560,7 @@ private struct WorkspaceSearch<MenuActions: View>: View {
                     .frame(width: 50, height: 50)
             }
             .buttonStyle(.plain)
-            .glassEffect(.regular.interactive(), in: Circle())
+            .farlinkGlass(in: Circle(), interactive: true)
             .accessibilityLabel("退出搜索")
         }
         .padding(.horizontal, 12)

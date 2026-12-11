@@ -337,7 +337,7 @@ private struct ChatTurnActionSheet: View {
                 Text(checking ? "核对结果" : action.kind == .undo ? "确认撤销" : "创建分支")
                     .frame(maxWidth: .infinity, minHeight: 42)
             }
-            .buttonStyle(.glassProminent)
+            .farlinkGlassButton(prominent: true)
             .tint(action.kind == .undo && !checking ? .red : accent)
             .disabled(inspecting || executing || finished || (!checking && action.kind == .undo && revision == nil))
             Button("关闭") { dismiss() }.frame(maxWidth: .infinity, minHeight: 36)
@@ -655,7 +655,7 @@ private struct ChatThumbnailButton<Content: View>: View {
         Button(action: open) {
             content()
                 .contentShape(Rectangle())
-                .matchedTransitionSource(id: id, in: namespace)
+                .farlinkGallerySource(id, namespace: namespace)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(name)
@@ -773,18 +773,25 @@ private struct ChatScrollRequest: Equatable {
 }
 
 @MainActor
-private final class ChatScrollDriver {
+private final class ChatScrollDriver: NSObject {
     var visibleTurns: [String] = []
     private(set) weak var scrollView: UIScrollView?
     private var sizeObservation: NSKeyValueObservation?
     private var offsetObservation: NSKeyValueObservation?
     private var pendingCorrection = false
     private var pendingMeasurement = false
+    private var legacyMomentum: Task<Void, Never>?
+    private let legacyAnchors = NSMapTable<NSString, UIView>(keyOptions: .strongMemory, valueOptions: .weakMemory)
     var followsLatest: (() -> Bool)?
     var updateAtBottom: ((Bool) -> Void)?
+    var updateLegacyGesture: ((Bool, Bool) -> Void)?
 
     func observe(_ view: UIScrollView) {
         guard view !== scrollView else { return }
+        if #unavailable(iOS 18) {
+            scrollView?.panGestureRecognizer.removeTarget(self, action: #selector(legacyPan(_:)))
+            view.panGestureRecognizer.addTarget(self, action: #selector(legacyPan(_:)))
+        }
         scrollView = view
         sizeObservation = view.observe(\.contentSize, options: [.old, .new]) { [weak self] _, change in
             guard let previous = change.oldValue, let current = change.newValue, current.height != previous.height else { return }
@@ -794,6 +801,43 @@ private final class ChatScrollDriver {
         }
         offsetObservation = view.observe(\.contentOffset) { [weak self] _, _ in
             MainActor.assumeIsolated { self?.measureAfterLayout() }
+        }
+    }
+
+    func registerLegacyAnchor(_ anchor: UIView, id: String) {
+        legacyAnchors.setObject(anchor, forKey: id as NSString)
+    }
+
+    func readingTurns() -> Set<String> {
+        if #available(iOS 18, *) { return Set(visibleTurns) }
+        guard let scrollView else { return [] }
+        let viewport = scrollView.bounds.inset(by: scrollView.adjustedContentInset)
+        return Set(legacyAnchors.keyEnumerator().allObjects.compactMap { value in
+            guard let id = value as? NSString, let anchor = legacyAnchors.object(forKey: id),
+                  anchor.isDescendant(of: scrollView),
+                  anchor.convert(anchor.bounds, to: scrollView).intersects(viewport) else { return nil }
+            return id as String
+        })
+    }
+
+    @objc private func legacyPan(_ pan: UIPanGestureRecognizer) {
+        switch pan.state {
+        case .began, .changed:
+            legacyMomentum?.cancel()
+            updateLegacyGesture?(true, false)
+        case .ended, .cancelled, .failed:
+            legacyMomentum?.cancel()
+            legacyMomentum = Task { @MainActor [weak self] in
+                await Task.yield()
+                while !Task.isCancelled, self?.scrollView?.isDecelerating == true {
+                    do { try await Task.sleep(for: .milliseconds(24)) } catch { return }
+                }
+                guard !Task.isCancelled, let self, let view = scrollView else { return }
+                let bottom = max(-view.adjustedContentInset.top,
+                    view.contentSize.height + view.adjustedContentInset.bottom - view.bounds.height)
+                updateLegacyGesture?(false, view.contentOffset.y >= bottom - 2)
+            }
+        default: break
         }
     }
 
@@ -846,6 +890,7 @@ private struct ChatScrollProbe: UIViewRepresentable {
     let driver: ChatScrollDriver
     let followsLatest: () -> Bool
     let updateAtBottom: (Bool) -> Void
+    let updateLegacyGesture: (Bool, Bool) -> Void
 
     func makeUIView(context: Context) -> Probe {
         let view = Probe()
@@ -857,6 +902,7 @@ private struct ChatScrollProbe: UIViewRepresentable {
         view.driver = driver
         driver.followsLatest = followsLatest
         driver.updateAtBottom = updateAtBottom
+        driver.updateLegacyGesture = updateLegacyGesture
     }
 
     final class Probe: UIView {
@@ -939,6 +985,59 @@ private final class ChatScrollTrace: NSObject {
         let passed = recorded && samples.count > 100 && invalid == 0 && shifted == 0 && unstable == 0 &&
             pinSamples > 20 && pinMisses <= pinSamples / 10 && gap < 3 && !bottomButton && collapseFailures == 0
         try? Data((passed ? "passed" : "failed").utf8).write(to: path.appendingPathComponent("farlink-replay-done"))
+    }
+}
+
+private struct ChatLegacyTurnAnchor: UIViewRepresentable {
+    let id: String
+    let driver: ChatScrollDriver
+
+    func makeUIView(context: Context) -> UIView { UIView() }
+    func updateUIView(_ view: UIView, context: Context) {
+        driver.registerLegacyAnchor(view, id: id)
+    }
+}
+
+private struct ChatScrollCallbacks: ViewModifier {
+    let driver: ChatScrollDriver
+    @Binding var atBottom: Bool
+    @Binding var userScrolling: Bool
+    @Binding var followingLatest: Bool
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18, *) {
+            content.defaultScrollAnchor(.bottom, for: .initialOffset)
+                .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.01) { driver.visibleTurns = $0 }
+                .onScrollGeometryChange(for: ScrollGeometry.self) { $0 } action: { _, geometry in
+                    updateBottom(geometry)
+                }
+                .onScrollPhaseChange { _, phase, context in
+                    switch phase {
+                    case .tracking, .interacting, .decelerating:
+                        userScrolling = true
+                        followingLatest = false
+                    case .idle where userScrolling:
+                        userScrolling = false
+                        updateBottom(context.geometry)
+                        followingLatest = atBottom
+                    case .idle:
+                        updateBottom(context.geometry)
+                    default: break
+                    }
+                }
+        } else {
+            content
+        }
+    }
+
+    @available(iOS 18, *)
+    private func updateBottom(_ geometry: ScrollGeometry) {
+        let measured = driver.scrollView.map { view in
+            let limit = max(-view.adjustedContentInset.top,
+                            view.contentSize.height + view.adjustedContentInset.bottom - view.bounds.height)
+            return view.contentOffset.y >= limit - 2
+        } ?? (geometry.visibleRect.maxY >= geometry.contentSize.height - 2)
+        if atBottom != measured { atBottom = measured }
     }
 }
 
@@ -1612,7 +1711,7 @@ struct WorkspaceChat: View {
             }
             panelOverlay
         }
-        .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { _, width in
+        .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width in
             viewportWidth = width
         }
         .preference(key: ChatConnectionNotice.self, value: connectionError)
@@ -1670,7 +1769,7 @@ struct WorkspaceChat: View {
                 guard let decoded = UIImage(data: try await imageBytes(image.id)) else { throw AuthFailure.unexpected }
                 return decoded
             }
-            .navigationTransition(.zoom(sourceID: selection.sourceID ?? selection.id, in: galleryTransition))
+            .farlinkGalleryDestination(selection.sourceID ?? selection.id, namespace: galleryTransition)
         }
         .sheet(item: $document) { file in
             ChatQuickLook(url: file.url)
@@ -2187,6 +2286,12 @@ struct WorkspaceChat: View {
                                 (turn.rows.last?.turnStatus?.isEmpty != false && turn.rows.last?.id == timeline.last?.id &&
                                     (running || externalRunning)))
                         }
+                        .background {
+                            if #unavailable(iOS 18) {
+                                ChatLegacyTurnAnchor(id: turn.id, driver: scrollDriver)
+                                    .allowsHitTesting(false).accessibilityHidden(true)
+                            }
+                        }
                         .id(turn.id)
                     }
                     if !timeline.contains(where: { $0.kind != "activity" }) {
@@ -2275,11 +2380,18 @@ struct WorkspaceChat: View {
                     following.wrappedValue && !scrolling.wrappedValue
                 }, updateAtBottom: { [bottom = $atBottom] value in
                     if bottom.wrappedValue != value { bottom.wrappedValue = value }
+                }, updateLegacyGesture: { [bottom = $atBottom, following = $followingLatest, scrolling = $userScrolling] in
+                    active, atEnd in
+                    if #available(iOS 18, *) { return }
+                    scrolling.wrappedValue = active
+                    bottom.wrappedValue = atEnd
+                    following.wrappedValue = !active && atEnd
                 })
                 .allowsHitTesting(false).accessibilityHidden(true)
             }
         }
-        .defaultScrollAnchor(.bottom, for: .initialOffset)
+        .modifier(ChatScrollCallbacks(driver: scrollDriver, atBottom: $atBottom,
+                                      userScrolling: $userScrolling, followingLatest: $followingLatest))
         .onChange(of: messages != nil || !timeline.isEmpty, initial: true) { _, loaded in
             guard loaded, initialScrollPending else { return }
             initialScrollPending = false
@@ -2289,26 +2401,6 @@ struct WorkspaceChat: View {
             guard let request else { return }
             withAnimation(request.animated ? .easeInOut(duration: 0.34) : nil) {
                 reader.scrollTo(request.target, anchor: request.anchor)
-            }
-        }
-        .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.01) { visible in
-            scrollDriver.visibleTurns = visible
-        }
-        .onScrollGeometryChange(for: ScrollGeometry.self) { $0 } action: { _, geometry in
-            updateBottomState(geometry)
-        }
-        .onScrollPhaseChange { _, phase, context in
-            switch phase {
-            case .tracking, .interacting, .decelerating:
-                userScrolling = true
-                followingLatest = false
-            case .idle where userScrolling:
-                userScrolling = false
-                updateBottomState(context.geometry)
-                followingLatest = atBottom
-            case .idle:
-                updateBottomState(context.geometry)
-            default: break
             }
         }
         .scrollDismissesKeyboard(.never)
@@ -2322,7 +2414,7 @@ struct WorkspaceChat: View {
                 Image("OpenAIArrowDown").resizable().scaledToFit().frame(width: 30, height: 30)
                     .frame(width: 45, height: 45)
                     .background(Color(uiColor: .systemBackground).opacity(0.76), in: Circle())
-                    .glassEffect(.regular.interactive(), in: Circle())
+                    .farlinkGlass(in: Circle(), interactive: true)
             }
             .buttonStyle(.plain)
             .foregroundStyle(.primary)
@@ -2399,7 +2491,7 @@ struct WorkspaceChat: View {
             .padding(.horizontal, 2)
             .padding(.vertical, expanded ? 4 : 3)
             .background(Color(uiColor: .systemBackground).opacity(0.72), in: composerShape)
-            .glassEffect(.regular, in: composerShape)
+            .farlinkGlass(in: composerShape)
             .animation(reduceMotion ? nil : expanded ? .easeOut(duration: 0.25) : .easeInOut(duration: 0.18), value: expanded)
             .opacity(composerPanel == .effort ? 0 : 1)
         }
@@ -2675,7 +2767,7 @@ struct WorkspaceChat: View {
             } else {
                 RoundedRectangle(cornerRadius: panel == .attachments ? 36 : 24, style: .circular)
                     .fill(Color(uiColor: .systemBackground).opacity(0.83))
-                    .glassEffect(.regular, in: RoundedRectangle(cornerRadius: panel == .attachments ? 36 : 24, style: .circular))
+                    .farlinkGlass(in: RoundedRectangle(cornerRadius: panel == .attachments ? 36 : 24, style: .circular))
             }
         }
         .padding(.leading, 2)
@@ -2774,7 +2866,7 @@ struct WorkspaceChat: View {
                 ScrollView(.horizontal) {
                     HStack(spacing: 6) { imageButtons(images, batchID: batchID ?? "message", thumbnailSide: 102) }
                 }
-                .defaultScrollAnchor(.trailing, for: .alignment)
+                .farlinkTrailingScrollAnchor()
                 .scrollIndicators(.hidden)
                 .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
                 .clipped()
@@ -3045,7 +3137,7 @@ struct WorkspaceChat: View {
                     }
                 }
             }
-            .defaultScrollAnchor(.trailing, for: .alignment)
+            .farlinkTrailingScrollAnchor()
             .scrollIndicators(.hidden)
             .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
             .clipped()
@@ -3149,10 +3241,6 @@ struct WorkspaceChat: View {
         gallery = selection
     }
 
-    private static func isAtBottom(_ geometry: ScrollGeometry) -> Bool {
-        geometry.visibleRect.maxY >= geometry.contentSize.height - 2
-    }
-
     private func jumpToBottom() {
         followingLatest = true
         userScrolling = false
@@ -3163,15 +3251,6 @@ struct WorkspaceChat: View {
 
     private func requestScroll(to target: String, anchor: UnitPoint, animated: Bool = false) {
         scrollRequest = .init(target: target, anchor: anchor, animated: animated && !reduceMotion)
-    }
-
-    private func updateBottomState(_ geometry: ScrollGeometry) {
-        let measured = scrollDriver.scrollView.map { view in
-            let limit = max(-view.adjustedContentInset.top,
-                            view.contentSize.height + view.adjustedContentInset.bottom - view.bounds.height)
-            return view.contentOffset.y >= limit - 2
-        } ?? Self.isAtBottom(geometry)
-        if atBottom != measured { atBottom = measured }
     }
 
     private func mergingLatest(_ latest: [ChatTimelineRow], historyAvailable: Bool) -> [ChatTimelineRow] {
