@@ -54,6 +54,10 @@ private struct WorkspaceMobileGrant: Decodable, Identifiable, Sendable {
     let authorizedAt: Double
     let online: Bool
     let paused: Bool
+    let model: String?
+    let lastActive: Double?
+
+    var displayName: String { name == "iPhone" || name == "iPad" ? model ?? name : name }
 }
 
 private struct WorkspaceMobileRoster: Decodable, Sendable {
@@ -1326,9 +1330,16 @@ struct WorkspaceDevicesPage: View {
                             ForEach(roster.devices) { mobile in
                                 HStack {
                                     VStack(alignment: .leading) {
-                                        Text(mobile.name)
+                                        Text(mobile.displayName)
+                                        if let model = mobile.model, model != mobile.displayName {
+                                            Text(model).font(.footnote).foregroundStyle(.secondary)
+                                        }
                                         Text(Date(timeIntervalSince1970: mobile.authorizedAt / 1000), style: .date)
                                             .font(.footnote).foregroundStyle(.secondary)
+                                        if let lastActive = mobile.lastActive {
+                                            Text("最近活动 \(Date(timeIntervalSince1970: lastActive / 1000).formatted(date: .abbreviated, time: .shortened))")
+                                                .font(.footnote).foregroundStyle(.secondary)
+                                        }
                                     }
                                     Spacer()
                                     Text(mobile.paused ? "已暂停" : mobile.online ? "在线" : "离线").foregroundStyle(.secondary)
