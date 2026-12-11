@@ -383,17 +383,19 @@ struct AccountHome: View {
     @MainActor private var name: String { flow.profile?.account.name ?? account.name }
 
     var body: some View {
+        let avatarData = flow.profile?.avatar
+        let cameraColor = accent
         List {
             Section {
                 PhotosPicker(selection: $photo, matching: .images) {
-                    FarlinkAvatar(imageData: flow.profile?.avatar)
+                    FarlinkAvatar(imageData: avatarData)
                         .frame(width: 96, height: 96)
                         .overlay(alignment: .bottomTrailing) {
                             Image("OpenAICamera").resizable().scaledToFit()
                                 .frame(width: 17, height: 17)
                                 .foregroundStyle(.white)
                                 .frame(width: 29, height: 29)
-                                .background(accent, in: Circle())
+                                .background(cameraColor, in: Circle())
                                 .overlay { Circle().strokeBorder(Color(uiColor: .systemGroupedBackground), lineWidth: 2) }
                         }
                         .frame(maxWidth: .infinity)

@@ -83,9 +83,13 @@ for state in $states; do
     fi
 if [[ "$state" == dark-home ]]; then
         fixture=live-home
-        simctl ui "$sim" appearance dark
-    elif [[ "$state" != dark ]]; then
+        if [[ "${capture_appearance:-light}" != dark ]]; then simctl ui "$sim" appearance dark; fi
+        capture_appearance=dark
+    elif [[ "$state" == dark ]]; then
+        capture_appearance=dark
+    elif [[ "${capture_appearance:-light}" != light ]]; then
         simctl ui "$sim" appearance light
+        capture_appearance=light
     fi
     if [[ "$state" == scroll-replay || "$state" == scroll-reopen ]]; then
         data="$(simctl get_app_container "$sim" "$bundle" data)/tmp"
