@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import VisionKit
+import ImageIO
 struct WorkspaceDevice: Codable, Identifiable, Hashable, Sendable {
     let id: String
     let name: String
@@ -137,9 +138,11 @@ struct WorkspaceHome: View {
     let flow: AuthFlow
     var checkForUpdate: (@MainActor () async -> Void)? = nil
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.farlinkAccent) private var accent
     @State private var state = WorkspaceState()
     @State private var tab = WorkspaceTab.codex
     @State private var codexPath: [WorkspaceDestination] = []
+    @State private var settingsPath: [WorkspaceDestination] = []
     @State private var foregroundSync = false
     @State private var hasActivated = false
     @State private var resumeSync = false
@@ -159,22 +162,29 @@ struct WorkspaceHome: View {
                 NavigationStack(path: $codexPath) {
                     destinations(WorkspaceDashboard(state: state, flow: flow, openSession: openSession))
                 }
+                .toolbar(.hidden, for: .tabBar)
             }
             Tab("互传", image: "OpenAICompareArrows", value: WorkspaceTab.transfer) {
                 ContentUnavailableView {
                     Label("互传尚未开放", image: "OpenAICompareArrows")
                 }
+                .toolbar(.hidden, for: .tabBar)
             }
             Tab("文件", image: "OpenAIFile", value: WorkspaceTab.files) {
                 ContentUnavailableView {
                     Label("文件尚未开放", image: "OpenAIFile")
                 }
+                .toolbar(.hidden, for: .tabBar)
             }
             Tab("设置", image: "OpenAISettingsCog", value: WorkspaceTab.settings) {
-                NavigationStack {
+                NavigationStack(path: $settingsPath) {
                     destinations(WorkspaceSettings(state: state, checkForUpdate: checkForUpdate))
                 }
+                .toolbar(.hidden, for: .tabBar)
             }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if tab != .codex || codexPath.isEmpty { tabBar }
         }
         .overlay(alignment: .top) {
             FarlinkStatusBanner(text: bannerText, busy: foregroundSync && state.loading, hidden: isSearching)
@@ -184,29 +194,82 @@ struct WorkspaceHome: View {
             if phase == .background { resumeSync = true }
         }
         .task(id: scenePhase) {
-            guard scenePhase == .active, !hasActivated || resumeSync else { return }
-            let firstActivation = !hasActivated
-            hasActivated = true
-            resumeSync = false
-            foregroundSync = true
-            state.chatConnectionError = nil
+            if scenePhase == .active { await flow.refreshProfile() }
+        }
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
+            if !hasActivated || resumeSync {
+                foregroundSync = true
+                state.chatConnectionError = nil
+                await state.refresh(flow)
+                foregroundSync = false
+                guard !Task.isCancelled else { return }
+                hasActivated = true
+                resumeSync = false
+            }
             #if CHAT_CAPTURE
             let fixture = ProcessInfo.processInfo.environment["FARLINK_CHAT_CAPTURE"]
             if fixture?.hasPrefix("banner-") == true {
-                await state.refresh(flow)
                 if fixture == "banner-settings" { tab = .settings }
                 if fixture == "banner-search" { codexPath = [.search] }
                 state.error = "Farlink 服务暂时不可用。"
-                foregroundSync = false
                 return
             }
             #endif
-            defer {
-                foregroundSync = false
-                if firstActivation && Task.isCancelled { hasActivated = false }
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(16)) } catch { return }
+                if !state.loading { await state.refresh(flow) }
             }
-            await state.refresh(flow)
         }
+    }
+
+    private var tabBar: some View {
+        GlassEffectContainer(spacing: 8) {
+            HStack(spacing: 8) {
+                HStack(spacing: 2) {
+                    tabButton("Codex", icon: "OpenAICode", target: .codex)
+                    tabButton("互传", icon: "OpenAICompareArrows", target: .transfer)
+                    tabButton("文件", icon: "OpenAIFile", target: .files)
+                }
+                .padding(4)
+                .glassEffect(.regular, in: Capsule())
+                Button {
+                    settingsPath.removeAll()
+                    tab = .settings
+                } label: {
+                    FarlinkAvatar(imageData: flow.profile?.avatar)
+                        .frame(width: 40, height: 40)
+                        .frame(width: 58, height: 58)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .glassEffect(.regular.interactive(), in: Circle())
+                .accessibilityLabel("设置")
+                .accessibilityAddTraits(tab == .settings ? .isSelected : [])
+            }
+        }
+        .frame(maxWidth: 560)
+        .padding(.horizontal, 18)
+        .padding(.bottom, 4)
+    }
+
+    private func tabButton(_ title: String, icon: String, target: WorkspaceTab) -> some View {
+        Button {
+            tab = target
+        } label: {
+            VStack(spacing: 3) {
+                Image(icon).resizable().scaledToFit().frame(width: 23, height: 23)
+                Text(title).font(.caption2.weight(.semibold)).lineLimit(1)
+            }
+            .foregroundStyle(tab == target ? accent : Color.primary)
+            .frame(maxWidth: .infinity)
+            .frame(height: 50)
+            .background(tab == target ? Color.primary.opacity(0.09) : .clear, in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(tab == target ? .isSelected : [])
     }
 
     private func destinations<Content: View>(_ content: Content) -> some View {
@@ -256,7 +319,7 @@ private struct WorkspaceDashboard: View {
     @State private var creation: WorkspaceCreation?
     @State private var nextCreation: WorkspaceCreation?
     @State private var creatingSession = false
-    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.farlinkAccent) private var accent
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var renaming: WorkspaceSession?
     @State private var archive: WorkspaceSession?
@@ -334,13 +397,6 @@ private struct WorkspaceDashboard: View {
             }
         }
         #endif
-        .task(id: scenePhase) {
-            guard scenePhase == .active else { return }
-            while !Task.isCancelled {
-                do { try await Task.sleep(for: .seconds(16)) } catch { return }
-                if !state.loading && !actionInProgress { await state.refresh(flow) }
-            }
-        }
         .alert("重命名聊天", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }),
                presenting: renaming) { entry in
             TextField("聊天标题", text: $newTitle)
@@ -535,7 +591,7 @@ private struct WorkspaceDashboard: View {
                     if session.activity == "running", state.device?.online == true {
                         WorkspaceRunningIndicator()
                     } else if preference.unread {
-                        Circle().fill(FarlinkTheme.action).frame(width: 8, height: 8)
+                        Circle().fill(accent).frame(width: 8, height: 8)
                             .accessibilityLabel("未读")
                     } else {
                         Color.clear.accessibilityHidden(true)
@@ -586,6 +642,7 @@ private struct WorkspaceDashboard: View {
 }
 
 struct WorkspaceRunningIndicator: View {
+    @Environment(\.farlinkAccent) private var accent
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -595,7 +652,7 @@ struct WorkspaceRunningIndicator: View {
                 .frame(width: 16, height: 16)
                 .rotationEffect(.degrees(reduceMotion ? 0 : 360 * angle))
         }
-        .foregroundStyle(FarlinkTheme.action)
+        .foregroundStyle(accent)
         .accessibilityLabel("运行中")
     }
 }
@@ -766,6 +823,7 @@ enum WorkspaceColorScheme: String, CaseIterable {
 
 struct WorkspaceAppearance: View {
     @AppStorage("farlink.colorScheme") private var selection: WorkspaceColorScheme = .system
+    @AppStorage("farlink.accent") private var accent: FarlinkAccent = .teal
     @State private var alternateName: String?
     @State private var switching = false
     @State private var iconError = false
@@ -787,6 +845,18 @@ struct WorkspaceAppearance: View {
                     }
                 }.pickerStyle(.inline).labelsHidden()
             }
+            Section("主题色") {
+                Picker("主题色", selection: $accent) {
+                    ForEach(FarlinkAccent.allCases) { choice in
+                        Label {
+                            Text(choice.title)
+                        } icon: {
+                            Circle().fill(choice.color).frame(width: 14, height: 14)
+                        }
+                        .tag(choice)
+                    }
+                }
+            }
             Section("App 图标") {
                 ForEach(Icon.allCases) { icon in
                     Button { changeIcon(icon) } label: {
@@ -796,7 +866,7 @@ struct WorkspaceAppearance: View {
                                 .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(.primary.opacity(0.1)) }
                             Text(icon.title)
                             Spacer()
-                            if icon.alternate == alternateName { Image("OpenAICheck").foregroundStyle(FarlinkTheme.action) }
+                            if icon.alternate == alternateName { Image("OpenAICheck").foregroundStyle(accent.color) }
                         }
                         .foregroundStyle(.primary)
                     }
@@ -836,17 +906,22 @@ struct WorkspaceHistoryCache: View {
         Form {
             Section {
                 ForEach(WorkspaceCacheKind.allCases) { kind in
-                    Button { selected = kind } label: {
-                        LabeledContent(kind.title) {
-                            if let bytes = usage[kind] { Text(Int64(bytes).formatted(.byteCount(style: .file))) }
-                            else { ProgressView() }
+                    if kind == .images {
+                        NavigationLink {
+                            WorkspaceImageCache(accountID: accountID, scopes: scopes) { await refresh() }
+                        } label: {
+                            usageRow(kind)
                         }
+                    } else {
+                        Button { selected = kind } label: {
+                            usageRow(kind)
+                        }
+                        .disabled(deleting || (usage[kind] ?? 0) == 0)
                     }
-                    .disabled(deleting || (usage[kind] ?? 0) == 0)
                 }
                 if failed { Text("部分缓存未清理，请重试。").foregroundStyle(.secondary) }
             } footer: {
-                Text("点选要清理的类别。电脑上的聊天、草稿及待发送附件会保留。")
+                Text("这里只管理手机上的缓存。电脑上的聊天、草稿及待发送附件会保留。")
             }
         }
         .navigationTitle("聊天历史缓存")
@@ -867,6 +942,167 @@ struct WorkspaceHistoryCache: View {
 
     private func refresh() async {
         usage = await ChatDiskCache.shared.cacheUsage(account: accountID, scopes: scopes)
+    }
+
+    private func usageRow(_ kind: WorkspaceCacheKind) -> some View {
+        LabeledContent(kind.title) {
+            if let bytes = usage[kind] { Text(Int64(bytes).formatted(.byteCount(style: .file))) }
+            else { ProgressView() }
+        }
+    }
+}
+
+struct WorkspaceImageCache: View {
+    let accountID: String
+    let scopes: [ChatDiskCache.Scope]
+    let didDelete: @MainActor () async -> Void
+    @Environment(\.farlinkAccent) private var accent
+    @State private var entries: [WorkspaceCacheEntry] = []
+    @State private var selected: Set<URL> = []
+    @State private var selecting = false
+    @State private var sortBySize = false
+    @State private var preview: WorkspaceCacheEntry?
+    @State private var loaded = false
+    @State private var deleting = false
+    @State private var confirming = false
+    @State private var failed = false
+
+    private var sortedEntries: [WorkspaceCacheEntry] {
+        entries.sorted {
+            if sortBySize && $0.bytes != $1.bytes { return $0.bytes > $1.bytes }
+            if $0.saved != $1.saved { return $0.saved > $1.saved }
+            return $0.url.path < $1.url.path
+        }
+    }
+
+    var body: some View {
+        Group {
+            if !loaded { ProgressView() }
+            else if entries.isEmpty {
+                ContentUnavailableView { Label("暂无缓存图片", image: "OpenAIImageSquare") }
+            } else {
+                ScrollView {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 100), spacing: 10)], spacing: 14) {
+                        ForEach(sortedEntries) { entry in
+                            Button {
+                                if selecting {
+                                    if !selected.insert(entry.id).inserted { selected.remove(entry.id) }
+                                } else { preview = entry }
+                            } label: {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    WorkspaceCacheImage(url: entry.url, maxPixels: 256)
+                                        .frame(height: 100)
+                                        .frame(maxWidth: .infinity)
+                                        .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
+                                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                                        .overlay(alignment: .topTrailing) {
+                                            if selecting {
+                                                Circle().fill(selected.contains(entry.id) ? accent : .black.opacity(0.45))
+                                                    .overlay {
+                                                        if selected.contains(entry.id) { Image("OpenAICheck").foregroundStyle(.white) }
+                                                    }
+                                                    .frame(width: 22, height: 22).padding(5)
+                                            }
+                                        }
+                                    Text(entry.saved, format: .dateTime.month().day())
+                                    Text(Int64(entry.bytes).formatted(.byteCount(style: .file)))
+                                }
+                                .font(.caption).foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(selected.contains(entry.id) ? .isSelected : [])
+                        }
+                    }
+                    .padding(16)
+                }
+            }
+        }
+        .navigationTitle("图片缓存")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Picker("排序", selection: $sortBySize) {
+                        Text("日期从新到旧").tag(false)
+                        Text("大小从大到小").tag(true)
+                    }
+                    Button(selecting ? "结束选择" : "选择图片") {
+                        selecting.toggle()
+                        selected.removeAll()
+                    }
+                    if selecting { Button("全选") { selected = Set(entries.map(\.id)) } }
+                } label: {
+                    Image("OpenAIDotsHorizontal").accessibilityLabel("排序与选择")
+                }
+                .disabled(entries.isEmpty || deleting)
+            }
+        }
+        .safeAreaInset(edge: .bottom) {
+            if selecting {
+                HStack {
+                    Text("已选择 \(selected.count) 张")
+                    Spacer()
+                    Button("删除", role: .destructive) { confirming = true }
+                        .disabled(selected.isEmpty || deleting)
+                }
+                .padding(16).background(.regularMaterial)
+            }
+        }
+        .confirmationDialog("删除所选图片缓存？", isPresented: $confirming, titleVisibility: .visible) {
+            Button("删除缓存", role: .destructive) { Task { await deleteSelection() } }
+        }
+        .alert("部分图片缓存未能删除", isPresented: $failed) { Button("确定", role: .cancel) {} }
+        .sheet(item: $preview) { entry in
+            NavigationStack {
+                WorkspaceCacheImage(url: entry.url, maxPixels: 2_048)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .navigationTitle("图片预览")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .topBarTrailing) { Button("完成") { preview = nil } }
+                    }
+            }
+        }
+        .task { await reload() }
+    }
+
+    private func reload() async {
+        entries = await ChatDiskCache.shared.entries(.images, account: accountID, scopes: scopes)
+        loaded = true
+    }
+
+    private func deleteSelection() async {
+        deleting = true
+        defer { deleting = false }
+        failed = !(await ChatDiskCache.shared.removeEntries(selected, kind: .images, account: accountID, scopes: scopes))
+        await reload()
+        selected.formIntersection(entries.map(\.id))
+        if selected.isEmpty { selecting = false }
+        await didDelete()
+    }
+}
+
+private struct WorkspaceCacheImage: View {
+    let url: URL
+    let maxPixels: Int
+    @State private var image: CGImage?
+
+    var body: some View {
+        Group {
+            if let image { Image(decorative: image, scale: 1).resizable().scaledToFit() }
+            else { Image("OpenAIImageSquare").foregroundStyle(.secondary) }
+        }
+        .task(id: url) {
+            let loaded = await Task.detached(priority: .utility) { [url, maxPixels] in
+                guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil as CGImage? }
+                return CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceThumbnailMaxPixelSize: maxPixels
+                ] as CFDictionary)
+            }.value
+            if !Task.isCancelled { image = loaded }
+        }
     }
 }
 
@@ -1354,7 +1590,7 @@ private struct WorkspaceFolderPicker: View {
                     }.disabled(name.count > 120 || failed)
                 }
             }
-            Section(folder == nil ? "可访问的位置" : "子文件夹") {
+            Section {
                 ForEach(folders) { child in
                     NavigationLink(value: child) { Label(child.name, image: "OpenAIFolder") }
                 }
@@ -1368,7 +1604,7 @@ private struct WorkspaceFolderPicker: View {
                 }
             }
         }
-        .navigationTitle(folder?.name ?? "选择 Windows 文件夹")
+        .navigationTitle(folder?.name ?? "此电脑")
         .navigationBarTitleDisplayMode(.inline)
         .task { await fetch() }
     }

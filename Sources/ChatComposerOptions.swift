@@ -42,6 +42,7 @@ struct ChatComposerOptions: Decodable, Sendable {
 }
 
 struct ChatEffortControl: View {
+    @Environment(\.farlinkAccent) private var accent
     let model: ChatComposerOptions.Model
     @Binding var effort: String
 
@@ -53,7 +54,7 @@ struct ChatEffortControl: View {
             let knobX = 36 + length * CGFloat(selected) / CGFloat(last)
             ZStack(alignment: .leading) {
                 Capsule().fill(Color(uiColor: .systemBackground).opacity(0.78)).glassEffect(.regular, in: Capsule())
-                Capsule().fill(FarlinkTheme.action)
+                Capsule().fill(accent)
                     .frame(width: knobX + 24 - 12, height: 48)
                     .offset(x: 12)
                 ForEach(model.efforts.indices, id: \.self) { index in

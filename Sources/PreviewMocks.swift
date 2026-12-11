@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct FarlinkAccount: Sendable {
     let id = "demo-account"
@@ -7,6 +8,7 @@ struct FarlinkAccount: Sendable {
 }
 
 struct PreviewSession: Sendable { let account = FarlinkAccount() }
+struct FarlinkProfile: Sendable { let account: FarlinkAccount; let avatar: Data? }
 
 enum AuthRoute: Hashable {
     case login, register, forgot, verify(email: String, challenge: String), reset(email: String, challenge: String)
@@ -30,9 +32,14 @@ enum AuthFailure: LocalizedError {
     var path: [AuthRoute] = []
     var error: String?
     var busy = false
+    var profile: FarlinkProfile?
 
     func go(_ route: AuthRoute) { path.append(route) }
     func signOut() async { session = nil }
+    func refreshProfile() async {
+        if profile == nil { profile = .init(account: FarlinkAccount(), avatar: UIImage(named: "FarlinkMark")?.pngData()) }
+    }
+    func updateProfile(_ body: Data) async throws { await refreshProfile() }
     func send(_ action: String, _ fields: [String: String], email: String) async -> Bool {
         // Inputs stay on this simulator. Preview has no authentication service.
         session = PreviewSession()
@@ -88,4 +95,13 @@ actor ChatDiskCache {
         [.history: 2_510_000, .images: 5_200_000, .files: 640_000]
     }
     func clear(_ kind: WorkspaceCacheKind, account: String, scopes: [Scope]) -> Bool { true }
+    func entries(_ kind: WorkspaceCacheKind, account: String, scopes: [Scope]) async -> [WorkspaceCacheEntry] {
+        guard kind == .images, let data = await MainActor.run(body: { UIImage(named: "FarlinkMark")?.pngData() }) else { return [] }
+        return (0..<6).compactMap { index in
+            let url = URL.temporaryDirectory.appending(path: "sample-cache-\(index).png")
+            guard (try? data.write(to: url)) != nil else { return nil }
+            return .init(url: url, bytes: data.count, saved: Date(timeIntervalSince1970: 1_700_000_000 + Double(index) * 86_400))
+        }
+    }
+    func removeEntries(_ ids: Set<URL>, kind: WorkspaceCacheKind, account: String, scopes: [Scope]) -> Bool { true }
 }

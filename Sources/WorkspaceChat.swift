@@ -68,6 +68,39 @@ private struct ChatAttachmentDraft: Codable, Identifiable, Sendable {
     var key: String { "draft-attachment:" + id }
 }
 
+@MainActor
+@Observable
+private final class ChatDraftText {
+    private let key: String
+    private var saveTask: Task<Void, Never>?
+    var text: String {
+        didSet {
+            if text == oldValue { return }
+            saveTask?.cancel()
+            saveTask = Task { [weak self] in
+                do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+                self?.save()
+            }
+        }
+    }
+
+    init(key: String) {
+        self.key = key
+        text = UserDefaults.standard.string(forKey: key) ?? ""
+    }
+
+    func save() {
+        saveTask?.cancel()
+        saveTask = nil
+        UserDefaults.standard.set(text, forKey: key)
+    }
+}
+
+private struct ChatComposerLayer<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+    var body: some View { content() }
+}
+
 private struct ChatOutgoingMessage: Codable, Identifiable {
     let id: String
     let text: String
@@ -273,6 +306,7 @@ private func chatElapsed(_ milliseconds: Int) -> String {
 }
 
 private struct ChatTurnActionSheet: View {
+    @Environment(\.farlinkAccent) private var accent
     let action: ChatTurnAction
     let recovery: Bool
     let prepare: () async throws -> ChatActionResponse
@@ -304,7 +338,7 @@ private struct ChatTurnActionSheet: View {
                     .frame(maxWidth: .infinity, minHeight: 42)
             }
             .buttonStyle(.glassProminent)
-            .tint(action.kind == .undo && !checking ? .red : FarlinkTheme.action)
+            .tint(action.kind == .undo && !checking ? .red : accent)
             .disabled(inspecting || executing || finished || (!checking && action.kind == .undo && revision == nil))
             Button("关闭") { dismiss() }.frame(maxWidth: .infinity, minHeight: 36)
                 .disabled(executing)
@@ -728,13 +762,7 @@ private struct ChatUserText: View {
     }
 
     private func setExpanded(_ target: Bool) {
-        if target {
-            layoutChange { expanded = true }
-        } else {
-            var transaction = Transaction(animation: nil)
-            transaction.disablesAnimations = true
-            withTransaction(transaction) { expanded = false }
-        }
+        layoutChange { expanded = target }
     }
 }
 
@@ -751,6 +779,7 @@ private struct ChatScrollRequest: Equatable {
 
 @MainActor
 private final class ChatScrollDriver {
+    var visibleTurns: [String] = []
     private(set) weak var scrollView: UIScrollView?
     private var sizeObservation: NSKeyValueObservation?
     private var offsetObservation: NSKeyValueObservation?
@@ -1156,6 +1185,7 @@ private struct ChatImageGallery: View {
     @State private var sharedPage: (id: String, image: UIImage)?
     @State private var controlsVisible = true
     @State private var zoomed = false
+    @GestureState private var dismissOffset: CGFloat = 0
 
     init(selection: ChatGallerySelection, load: @escaping @MainActor (ChatImageReference) async throws -> UIImage) {
         self.selection = selection
@@ -1165,7 +1195,7 @@ private struct ChatImageGallery: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            Color.black.ignoresSafeArea()
+            Color.black.opacity(max(0.35, 1 - Double(dismissOffset / 430))).ignoresSafeArea()
             GeometryReader { viewport in
                 ScrollView(.horizontal) {
                     LazyHStack(spacing: 0) {
@@ -1194,6 +1224,19 @@ private struct ChatImageGallery: View {
                 .scrollDisabled(zoomed || selection.images.count < 2)
             }
             .ignoresSafeArea()
+            .offset(y: dismissOffset)
+            .simultaneousGesture(DragGesture(minimumDistance: 14)
+                .updating($dismissOffset) { value, offset, _ in
+                    guard !zoomed, value.translation.height > abs(value.translation.width) * 1.35 else { return }
+                    offset = value.translation.height
+                }
+                .onEnded { value in
+                    let distance = value.translation.height
+                    guard !zoomed, distance > 35, distance > abs(value.translation.width) * 1.35,
+                          distance > 110 || value.predictedEndTranslation.height > 190 else { return }
+                    dismiss()
+                })
+            .animation(reduceMotion || dismissOffset != 0 ? nil : .easeOut(duration: 0.20), value: dismissOffset)
             if controlsVisible {
                 HStack {
                     Button { dismiss() } label: { controlIcon("OpenAIX") }
@@ -1407,6 +1450,7 @@ private extension EnvironmentValues {
 }
 
 struct WorkspaceChat: View {
+    @Environment(\.farlinkAccent) private var accent
     let device: String
     let session: WorkspaceSession
     let flow: AuthFlow
@@ -1415,7 +1459,11 @@ struct WorkspaceChat: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
-    @AppStorage private var draft: String
+    @State private var draftText: ChatDraftText
+    private var draft: String {
+        get { draftText.text }
+        nonmutating set { draftText.text = newValue }
+    }
     @AppStorage private var pendingID: String
     @AppStorage private var outgoingData: Data
     @AppStorage private var pendingTurnID: String
@@ -1464,7 +1512,6 @@ struct WorkspaceChat: View {
     @State private var userScrolling = false
     @State private var imagePageCursors: [String: String] = [:]
     @State private var scrollRequest: ChatScrollRequest?
-    @State private var visibleTurns: [String] = []
     @State private var revision = 0
     @State private var scrollDriver = ChatScrollDriver()
     @State private var showingWorkspace = false
@@ -1509,7 +1556,7 @@ struct WorkspaceChat: View {
         self.flow = flow
         self.openSession = openSession
         let key = "Farlink.Chat.\(device).\(session.id)"
-        _draft = AppStorage(wrappedValue: "", key + ".draft")
+        _draftText = State(initialValue: ChatDraftText(key: key + ".draft"))
         _pendingID = AppStorage(wrappedValue: "", key + ".request")
         _outgoingData = AppStorage(wrappedValue: Data(), key + ".outgoing")
         _pendingTurnID = AppStorage(wrappedValue: "", key + ".request-turn")
@@ -1568,9 +1615,11 @@ struct WorkspaceChat: View {
                 Color.clear.contentShape(Rectangle()).onTapGesture { showPanel(nil) }
                     .accessibilityHidden(true)
             }
-            composer
-                .background(alignment: .bottom) { composerBackdrop }
-                .overlay(alignment: .top) { returnToBottomButton }
+            ChatComposerLayer {
+                composer
+                    .background(alignment: .bottom) { composerBackdrop }
+                    .overlay(alignment: .top) { returnToBottomButton }
+            }
             panelOverlay
         }
         .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { _, width in
@@ -1722,8 +1771,10 @@ struct WorkspaceChat: View {
             Button("移出", role: .destructive) { Task { await cancelQueued(entry) } }
             Button("取消", role: .cancel) {}
         } message: { _ in Text("电脑将取消这条尚未发送的排队消息。") }
-        .onDisappear { speech.stopSpeaking(at: .immediate); dictation.stop() }
-        .onChange(of: scenePhase) { _, phase in if phase == .background { dictation.stop() } }
+        .onDisappear { draftText.save(); speech.stopSpeaking(at: .immediate); dictation.stop() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { draftText.save(); dictation.stop() }
+        }
     }
 
     @ViewBuilder
@@ -2246,7 +2297,7 @@ struct WorkspaceChat: View {
             }
         }
         .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.01) { visible in
-            visibleTurns = visible
+            scrollDriver.visibleTurns = visible
         }
         .onScrollGeometryChange(for: ScrollGeometry.self) { $0 } action: { _, geometry in
             updateBottomState(geometry)
@@ -2310,7 +2361,7 @@ struct WorkspaceChat: View {
                 if expanded { attachmentStrip }
                 layout {
                 if !expanded { addButton }
-                TextField("发送消息", text: $draft,
+                TextField("发送消息", text: Binding(get: { draft }, set: { draft = $0 }),
                           prompt: Text("发送消息").foregroundStyle(Color(uiColor: .secondaryLabel)), axis: .vertical)
                     .font(.system(size: 20))
                     .lineLimit(1...5)
@@ -2662,7 +2713,7 @@ struct WorkspaceChat: View {
                     .fill(.white)
                     .frame(width: 11, height: 11)
                     .frame(width: 38, height: 38)
-                    .background(FarlinkTheme.action, in: Circle())
+                    .background(accent, in: Circle())
                     .frame(width: 44, height: 44)
             }
             .buttonStyle(.plain)
@@ -2674,7 +2725,7 @@ struct WorkspaceChat: View {
                     .frame(width: 30, height: 30)
                     .frame(width: 38, height: 38)
                     .foregroundStyle(.white)
-                    .background(FarlinkTheme.action, in: Circle())
+                    .background(accent, in: Circle())
                     .frame(width: 44, height: 44)
             }
             .buttonStyle(.plain)
@@ -2686,7 +2737,7 @@ struct WorkspaceChat: View {
                     .resizable().scaledToFit().frame(width: 25, height: 25)
                     .frame(width: 38, height: 38)
                     .foregroundStyle(.white)
-                    .background(FarlinkTheme.action, in: Circle())
+                    .background(accent, in: Circle())
                     .frame(width: 44, height: 44)
             }
             .buttonStyle(.plain)
@@ -2746,8 +2797,8 @@ struct WorkspaceChat: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
-                .foregroundStyle(colorScheme == .dark ? Color.white.opacity(0.94) : FarlinkTheme.action)
-                .background(FarlinkTheme.action.opacity(colorScheme == .dark ? 0.42 : 0.14),
+                .foregroundStyle(colorScheme == .dark ? Color.white.opacity(0.94) : accent)
+                .background(accent.opacity(colorScheme == .dark ? 0.42 : 0.14),
                             in: RoundedRectangle(cornerRadius: 22, style: .circular))
                 .overlay(alignment: .topLeading) {
                     if waiting { deliveryIndicator.offset(x: -22, y: 15) }

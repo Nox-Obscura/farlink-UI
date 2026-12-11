@@ -192,6 +192,7 @@ struct ChatMCPForm: View {
 }
 
 struct ChatRequestCard: View {
+    @Environment(\.farlinkAccent) private var accent
     let request: ChatRequest
     let sending: Bool
     let canRespond: Bool
@@ -302,15 +303,15 @@ struct ChatRequestCard: View {
                             HStack {
                                 Text("\(index + 1)").font(.subheadline.monospacedDigit())
                                     .frame(width: 24, height: 24)
-                                    .foregroundStyle(selected ? FarlinkTheme.action : Color.secondary)
+                                    .foregroundStyle(selected ? accent : Color.secondary)
                                     .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 6))
                                 Text(option).frame(maxWidth: .infinity, alignment: .leading)
-                                if selected { Image("OpenAICheck").foregroundStyle(FarlinkTheme.action) }
+                                if selected { Image("OpenAICheck").foregroundStyle(accent) }
                             }
                             .padding(.horizontal, 10)
                             .padding(.vertical, 8)
                             .frame(minHeight: 44)
-                            .background(selected ? FarlinkTheme.action.opacity(0.13) : Color(uiColor: .tertiarySystemFill),
+                            .background(selected ? accent.opacity(0.13) : Color(uiColor: .tertiarySystemFill),
                                         in: RoundedRectangle(cornerRadius: 11))
                             .contentShape(Rectangle())
                         }

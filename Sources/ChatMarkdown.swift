@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 
 struct ChatMarkdown: View {
+    @Environment(\.farlinkAccent) private var accent
     let text: String
     let files: [ChatFileReference]
     let openFile: (ChatFileReference) -> Void
@@ -49,7 +50,7 @@ struct ChatMarkdown: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .tint(FarlinkTheme.action)
+        .tint(accent)
         .environment(\.openURL, OpenURLAction { url in
             if url.scheme == "farlink-chat-file", let file = files.first(where: { $0.id == url.host }) {
                 openFile(file)

@@ -20,3 +20,10 @@ struct WorkspaceCachedHit: Identifiable, Sendable {
     var url: URL? = nil
     var preview: Data? = nil
 }
+
+struct WorkspaceCacheEntry: Identifiable, Sendable {
+    let url: URL
+    let bytes: Int
+    let saved: Date
+    var id: URL { url }
+}

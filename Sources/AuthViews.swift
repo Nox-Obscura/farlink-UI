@@ -1,7 +1,61 @@
 import SwiftUI
+import PhotosUI
+import ImageIO
+import UIKit
 
 enum FarlinkTheme {
     static let action = Color(red: 0, green: 0.56, blue: 0.56)
+}
+
+enum FarlinkAccent: String, CaseIterable, Identifiable {
+    case teal, blue, violet, rose, orange
+    var id: Self { self }
+    var title: String {
+        switch self {
+        case .teal: "青色"
+        case .blue: "蓝色"
+        case .violet: "紫色"
+        case .rose: "玫红"
+        case .orange: "橙色"
+        }
+    }
+    var color: Color {
+        switch self {
+        case .teal: FarlinkTheme.action
+        case .blue: Color(red: 0.15, green: 0.38, blue: 0.81)
+        case .violet: Color(red: 0.45, green: 0.31, blue: 0.77)
+        case .rose: Color(red: 0.73, green: 0.24, blue: 0.43)
+        case .orange: Color(red: 0.70, green: 0.33, blue: 0.10)
+        }
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var farlinkAccent: Color = FarlinkTheme.action
+}
+
+struct FarlinkAvatar: View {
+    let imageData: Data?
+    @Environment(\.farlinkAccent) private var accent
+
+    var body: some View {
+        GeometryReader { proxy in
+            let size = min(proxy.size.width, proxy.size.height)
+            ZStack {
+                Circle().fill(accent.opacity(0.12))
+                if let imageData, let image = UIImage(data: imageData) {
+                    Image(uiImage: image).resizable().scaledToFill()
+                } else {
+                    Image("OpenAIUser").resizable().scaledToFit()
+                        .frame(width: size * 0.52, height: size * 0.52)
+                        .foregroundStyle(accent)
+                }
+            }
+            .frame(width: size, height: size)
+            .clipShape(Circle())
+        }
+        .accessibilityHidden(true)
+    }
 }
 
 struct WelcomeScreen: View {
@@ -308,11 +362,33 @@ private struct AuthAction: View {
 struct AccountHome: View {
     let account: FarlinkAccount
     let flow: AuthFlow
+    @State private var photo: PhotosPickerItem?
+    @State private var editingName = false
+    @State private var nameDraft = ""
+    @State private var profileError: String?
+    @State private var saving = false
+    private var name: String { flow.profile?.account.name ?? account.name }
 
     var body: some View {
         List {
             Section("账户") {
-                LabeledContent("昵称", value: account.name)
+                PhotosPicker(selection: $photo, matching: .images) {
+                    LabeledContent {
+                        FarlinkAvatar(imageData: flow.profile?.avatar).frame(width: 44, height: 44)
+                    } label: { Text("更换头像") }
+                }
+                .disabled(saving)
+                if flow.profile?.avatar != nil {
+                    Button("移除自定义头像", role: .destructive) { Task { await saveAvatar(nil) } }
+                        .disabled(saving)
+                }
+                Button {
+                    nameDraft = name
+                    editingName = true
+                } label: {
+                    LabeledContent("昵称", value: name)
+                }
+                .disabled(saving)
                 LabeledContent("邮箱", value: account.email)
             }
             Section {
@@ -324,5 +400,56 @@ struct AccountHome: View {
         .navigationTitle("账户")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
+        .alert("更改昵称", isPresented: $editingName) {
+            TextField("昵称", text: $nameDraft)
+            Button("保存") {
+                let value = String(nameDraft.trimmingCharacters(in: .whitespacesAndNewlines).prefix(48))
+                Task { await save { try JSONEncoder().encode(["name": value]) } }
+            }
+            .disabled(nameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            Button("取消", role: .cancel) {}
+        }
+        .alert("无法更新账户", isPresented: Binding(get: { profileError != nil }, set: { if !$0 { profileError = nil } })) {
+            Button("确定", role: .cancel) {}
+        } message: { Text(profileError ?? "") }
+        .task(id: photo) {
+            guard let photo else { return }
+            defer { if self.photo == photo { self.photo = nil } }
+            do {
+                let data = try await photo.loadTransferable(type: Data.self)
+                guard !Task.isCancelled else { return }
+                guard let data, data.count <= 20 * 1024 * 1024,
+                      let source = CGImageSourceCreateWithData(data as CFData, nil),
+                      let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any],
+                      let width = properties[kCGImagePropertyPixelWidth as String] as? Int,
+                      let height = properties[kCGImagePropertyPixelHeight as String] as? Int,
+                      (1...16_000).contains(width), (1...16_000).contains(height), width * height <= 64_000_000,
+                      let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                        kCGImageSourceCreateThumbnailFromImageAlways: true,
+                        kCGImageSourceCreateThumbnailWithTransform: true,
+                        kCGImageSourceThumbnailMaxPixelSize: 256
+                      ] as CFDictionary),
+                      let encoded = UIImage(cgImage: thumbnail).jpegData(compressionQuality: 0.82),
+                      encoded.count <= 100 * 1024 else {
+                    profileError = "无法读取这张图片。"
+                    return
+                }
+                await saveAvatar(encoded)
+            } catch {
+                if !Task.isCancelled { profileError = error.localizedDescription }
+            }
+        }
+    }
+
+    private func saveAvatar(_ value: Data?) async {
+        await save { try JSONEncoder().encode(["avatar": value]) }
+    }
+
+    private func save(_ body: () throws -> Data) async {
+        guard !saving else { return }
+        saving = true
+        defer { saving = false }
+        do { try await flow.updateProfile(body()) }
+        catch { if !Task.isCancelled { profileError = error.localizedDescription } }
     }
 }

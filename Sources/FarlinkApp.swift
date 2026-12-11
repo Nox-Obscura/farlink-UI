@@ -1,18 +1,19 @@
 import SwiftUI
 @main struct FarlinkPreview: App {
     @State private var flow = AuthFlow()
+    @AppStorage("farlink.accent") private var accent: FarlinkAccent = .teal
     var body: some Scene {
         WindowGroup {
             if ProcessInfo.processInfo.environment["FARLINK_CHAT_CAPTURE"] != nil {
                 captureRoot
             } else if let account = flow.session?.account {
-                WorkspaceHome(account: account, flow: flow).tint(FarlinkTheme.action)
+                WorkspaceHome(account: account, flow: flow).environment(\.farlinkAccent, accent.color).tint(accent.color)
             } else {
                 NavigationStack(path: $flow.path) {
                     WelcomeScreen(flow: flow)
                         .navigationDestination(for: AuthRoute.self) { AuthScreen(route: $0, flow: flow) }
                 }
-                .tint(FarlinkTheme.action)
+                .tint(accent.color)
             }
         }
     }
@@ -28,7 +29,7 @@ import SwiftUI
         return Group {
             if fixture == "scroll-reopen" {
                 ChatReopenCapture(flow: flow)
-            } else if fixture?.hasPrefix("banner-") == true, let account = flow.session?.account {
+            } else if fixture == "workspace-tabs" || fixture?.hasPrefix("banner-") == true, let account = flow.session?.account {
                 WorkspaceHome(account: account, flow: flow)
             } else {
                 NavigationStack {
@@ -40,6 +41,10 @@ import SwiftUI
                         WorkspaceAppearance()
                     } else if fixture == "history-cache" {
                         WorkspaceHistoryCache(accountID: "fixture", scopes: [])
+                    } else if fixture == "cached-images" {
+                        WorkspaceImageCache(accountID: "fixture", scopes: []) {}
+                    } else if fixture == "profile-settings", let account = flow.session?.account {
+                        AccountHome(account: account, flow: flow)
                     } else if fixture == "devices" {
                         WorkspaceDevicesPage(state: state, flow: flow)
                     } else if fixture == "settings" {
@@ -53,7 +58,8 @@ import SwiftUI
                 }
             }
         }
-        .tint(FarlinkTheme.action)
+        .environment(\.farlinkAccent, accent.color)
+        .tint(accent.color)
     }
 
 }
