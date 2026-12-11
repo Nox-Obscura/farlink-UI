@@ -138,7 +138,6 @@ struct WorkspaceHome: View {
     let flow: AuthFlow
     var checkForUpdate: (@MainActor () async -> Void)? = nil
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.farlinkAccent) private var accent
     @State private var state = WorkspaceState()
     @State private var tab = WorkspaceTab.codex
     @State private var codexPath: [WorkspaceDestination] = []
@@ -157,34 +156,40 @@ struct WorkspaceHome: View {
     }
 
     var body: some View {
-        TabView(selection: $tab) {
+        TabView(selection: Binding(get: { tab }, set: { selected in
+            if selected == .settings { settingsPath.removeAll() }
+            tab = selected
+        })) {
             Tab("Codex", image: "OpenAICode", value: WorkspaceTab.codex) {
                 NavigationStack(path: $codexPath) {
                     destinations(WorkspaceDashboard(state: state, flow: flow, openSession: openSession))
                 }
-                .toolbar(.hidden, for: .tabBar)
             }
             Tab("互传", image: "OpenAICompareArrows", value: WorkspaceTab.transfer) {
                 ContentUnavailableView {
                     Label("互传尚未开放", image: "OpenAICompareArrows")
                 }
-                .toolbar(.hidden, for: .tabBar)
             }
             Tab("文件", image: "OpenAIFile", value: WorkspaceTab.files) {
                 ContentUnavailableView {
                     Label("文件尚未开放", image: "OpenAIFile")
                 }
-                .toolbar(.hidden, for: .tabBar)
             }
-            Tab("设置", image: "OpenAISettingsCog", value: WorkspaceTab.settings) {
+            Tab(value: WorkspaceTab.settings, role: .search) {
                 NavigationStack(path: $settingsPath) {
                     destinations(WorkspaceSettings(state: state, checkForUpdate: checkForUpdate))
                 }
-                .toolbar(.hidden, for: .tabBar)
+            } label: {
+                Label {
+                    Text("设置")
+                } icon: {
+                    if let avatar = FarlinkAvatar.tabImage(flow.profile?.avatar) {
+                        Image(uiImage: avatar).renderingMode(.original)
+                    } else {
+                        Image("OpenAIUser")
+                    }
+                }
             }
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if tab != .codex || codexPath.isEmpty { tabBar }
         }
         .overlay(alignment: .top) {
             FarlinkStatusBanner(text: bannerText, busy: foregroundSync && state.loading, hidden: isSearching)
@@ -221,55 +226,6 @@ struct WorkspaceHome: View {
                 if !state.loading { await state.refresh(flow) }
             }
         }
-    }
-
-    private var tabBar: some View {
-        GlassEffectContainer(spacing: 8) {
-            HStack(spacing: 8) {
-                HStack(spacing: 2) {
-                    tabButton("Codex", icon: "OpenAICode", target: .codex)
-                    tabButton("互传", icon: "OpenAICompareArrows", target: .transfer)
-                    tabButton("文件", icon: "OpenAIFile", target: .files)
-                }
-                .padding(4)
-                .glassEffect(.regular, in: Capsule())
-                Button {
-                    settingsPath.removeAll()
-                    tab = .settings
-                } label: {
-                    FarlinkAvatar(imageData: flow.profile?.avatar)
-                        .frame(width: 40, height: 40)
-                        .frame(width: 58, height: 58)
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .glassEffect(.regular.interactive(), in: Circle())
-                .accessibilityLabel("设置")
-                .accessibilityAddTraits(tab == .settings ? .isSelected : [])
-            }
-        }
-        .frame(maxWidth: 560)
-        .padding(.horizontal, 18)
-        .padding(.bottom, 4)
-    }
-
-    private func tabButton(_ title: String, icon: String, target: WorkspaceTab) -> some View {
-        Button {
-            tab = target
-        } label: {
-            VStack(spacing: 3) {
-                Image(icon).resizable().scaledToFit().frame(width: 23, height: 23)
-                Text(title).font(.caption2.weight(.semibold)).lineLimit(1)
-            }
-            .foregroundStyle(tab == target ? accent : Color.primary)
-            .frame(maxWidth: .infinity)
-            .frame(height: 50)
-            .background(tab == target ? Color.primary.opacity(0.09) : .clear, in: Capsule())
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(title)
-        .accessibilityAddTraits(tab == target ? .isSelected : [])
     }
 
     private func destinations<Content: View>(_ content: Content) -> some View {

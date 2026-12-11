@@ -38,6 +38,18 @@ struct FarlinkAvatar: View {
     let imageData: Data?
     @Environment(\.farlinkAccent) private var accent
 
+    static func tabImage(_ data: Data?) -> UIImage? {
+        guard let data, let source = UIImage(data: data), source.size.width > 0, source.size.height > 0 else { return nil }
+        let size = CGSize(width: 28, height: 28)
+        let scale = max(size.width / source.size.width, size.height / source.size.height)
+        let width = source.size.width * scale
+        let height = source.size.height * scale
+        return UIGraphicsImageRenderer(size: size).image { _ in
+            UIBezierPath(ovalIn: CGRect(origin: .zero, size: size)).addClip()
+            source.draw(in: CGRect(x: (size.width - width) / 2, y: (size.height - height) / 2, width: width, height: height))
+        }.withRenderingMode(.alwaysOriginal)
+    }
+
     var body: some View {
         GeometryReader { proxy in
             let size = min(proxy.size.width, proxy.size.height)
@@ -360,6 +372,7 @@ private struct AuthAction: View {
 }
 
 struct AccountHome: View {
+    @Environment(\.farlinkAccent) private var accent
     let account: FarlinkAccount
     let flow: AuthFlow
     @State private var photo: PhotosPickerItem?
@@ -371,23 +384,51 @@ struct AccountHome: View {
 
     var body: some View {
         List {
-            Section("账户") {
+            Section {
                 PhotosPicker(selection: $photo, matching: .images) {
-                    LabeledContent {
-                        FarlinkAvatar(imageData: flow.profile?.avatar).frame(width: 44, height: 44)
-                    } label: { Text("更换头像") }
+                    VStack(spacing: 13) {
+                        FarlinkAvatar(imageData: flow.profile?.avatar)
+                            .frame(width: 96, height: 96)
+                            .overlay(alignment: .bottomTrailing) {
+                                Image("OpenAICamera").resizable().scaledToFit()
+                                    .frame(width: 17, height: 17)
+                                    .foregroundStyle(.white)
+                                    .frame(width: 29, height: 29)
+                                    .background(accent, in: Circle())
+                                    .overlay { Circle().strokeBorder(Color(uiColor: .systemGroupedBackground), lineWidth: 2) }
+                            }
+                        Text("更换头像").font(.body.weight(.medium))
+                    }
+                    .frame(maxWidth: .infinity)
+                    .foregroundStyle(accent)
                 }
+                .buttonStyle(.plain)
                 .disabled(saving)
-                if flow.profile?.avatar != nil {
-                    Button("移除自定义头像", role: .destructive) { Task { await saveAvatar(nil) } }
-                        .disabled(saving)
+                .contextMenu {
+                    if flow.profile?.avatar != nil {
+                        Button("移除自定义头像", role: .destructive) { Task { await saveAvatar(nil) } }
+                            .disabled(saving)
+                    }
                 }
+                .listRowInsets(EdgeInsets(top: 12, leading: 0, bottom: 14, trailing: 0))
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+            }
+            Section {
                 Button {
                     nameDraft = name
                     editingName = true
                 } label: {
-                    LabeledContent("昵称", value: name)
+                    LabeledContent {
+                        HStack(spacing: 9) {
+                            Text(name).lineLimit(1)
+                            Image("OpenAIChevronRight").resizable().scaledToFit()
+                                .frame(width: 12, height: 12)
+                                .foregroundStyle(.tertiary)
+                        }
+                    } label: { Text("昵称").foregroundStyle(.primary) }
                 }
+                .buttonStyle(.plain)
                 .disabled(saving)
                 LabeledContent("邮箱", value: account.email)
             }
