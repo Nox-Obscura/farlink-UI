@@ -48,10 +48,10 @@ struct CheckRecording {
             for x in stride(from: width * 7 / 100, to: width * 93 / 100, by: 4) {
                 let i = y * strideBytes + x * 4
                 samples += 1
-                if min(bytes[i], bytes[i + 1], bytes[i + 2]) > 220 { paper += 1 }
-                if max(bytes[i], bytes[i + 1], bytes[i + 2]) < 170 {
-                    ink += 1
-                }
+                // Count both black body text and teal user text on a tinted bubble.
+                let luminance = (19 * Int(bytes[i]) + 183 * Int(bytes[i + 1]) + 54 * Int(bytes[i + 2])) / 256
+                if luminance > 195 { paper += 1 }
+                if luminance < 175 { ink += 1 }
             }
         }
         return ink >= 32 && paper > samples / 4

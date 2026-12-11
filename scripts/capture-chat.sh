@@ -61,11 +61,11 @@ states="${FARLINK_CAPTURE_STATES:-compact focused effort configuration attachmen
 prepare_keyboard=false
 for state in $states; do
     case "$state" in
-        workspace-tabs|workspace-files|workspace-transfer|profile-settings|cached-images|app-icons|quota-chat) ;;
+        workspace-tabs|workspace-files|workspace-transfer|profile-settings|cached-images|app-icons|quota-chat|devices|scroll-replay|scroll-reopen|rotation-repeat) ;;
         *) prepare_keyboard=true ;;
     esac
 done
-if $prepare_keyboard; then
+if $prepare_keyboard && [[ "$runtime_major" == 26 ]]; then
     for key in DidShowContinuousPathIntroduction DidShowGestureKeyboardIntroduction KeyboardDidShowProductivityTutorial UIKeyboardDidShowInternationalInfoIntroduction; do
         simctl spawn "$sim" defaults write com.apple.keyboard.preferences "$key" -bool true
     done

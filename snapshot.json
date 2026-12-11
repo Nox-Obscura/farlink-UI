@@ -1,5 +1,5 @@
 {
-  "snapshot": "c7f1ccce87898b8ad7bf3823390982e156127f7c4b019ecb78af0b2787debb1c",
+  "snapshot": "76674de57d7bea4eaf52b6c421bb3eefba4553b8ddfc4568c51726063ccddc57",
   "files": {
     ".gitattributes": "705fd4d6451a31d36b3df7de96f83f30ac976c9b4a6d1e51671d8e2f33e2d0da",
     ".github/workflows/ui.yml": "387b56a997820e785ef3aaf30debbfaaa5da9889ae1af12fa56cf89f237318ed",
@@ -131,8 +131,8 @@
     "Sources/WorkspaceChat.swift": "b6bbeb6356a865185bb302e4b24ceb70ff0e8edf930091e1ec472c038f8cbc0e",
     "Sources/WorkspaceHome.swift": "dcd6f9be1f5e51679e21bdb796a73cbf649ef7149d6da88d88e24fa03b52c2aa",
     "Sources/WorkspaceTransfer.swift": "1429e0906799b233a2fa047c6bd8b173d85d9655a2da4980a5783a645c3b0c26",
-    "scripts/capture-chat.sh": "2d7fb6b7ae7c3018230288f75d296d17839b8e8264b452789f35d03ca09a2678",
-    "scripts/check-recording.swift": "b02a6b0d0608d1d87a0021fe1b7b9be7680dcf3cb6b1d6ebe968cbfad8bc6c27",
+    "scripts/capture-chat.sh": "f483a3bba68074951ce28fe0f678ef51c244f7e59b5b89ca5cb6f5bf9eac28dc",
+    "scripts/check-recording.swift": "a3f976841b123faefb722abf2355899ca45eea996cd29a810121285f2edd8983",
     "scripts/check-screenshot.swift": "ecb8f1ebf8afb04602245c28cbb83b3195bfe2aa9a2e43ab98c31c1f4ff5b12e"
   }
 }
