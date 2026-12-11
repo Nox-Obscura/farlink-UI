@@ -2582,15 +2582,15 @@ struct WorkspaceChat: View {
     }
 
     private var quotaNotice: some View {
-        HStack(spacing: 10) {
-            Rectangle().fill(Color(uiColor: .separator)).frame(height: 1).frame(maxWidth: .infinity)
+        HStack(spacing: 6) {
+            Rectangle().fill(Color(uiColor: .separator)).frame(height: 1).frame(minWidth: 14, maxWidth: .infinity)
             Image("OpenAIInfoCircle").resizable().scaledToFit().frame(width: 15, height: 15)
             Text("你已达到 Codex 所登录的 OpenAI 账户使用额度上限。请稍后再试。")
                 .fixedSize(horizontal: false, vertical: true).layoutPriority(1)
-            Rectangle().fill(Color(uiColor: .separator)).frame(height: 1).frame(maxWidth: .infinity)
+            Rectangle().fill(Color(uiColor: .separator)).frame(height: 1).frame(minWidth: 14, maxWidth: .infinity)
         }
         .font(.footnote).foregroundStyle(.secondary)
-        .padding(.vertical, 8)
+        .padding(.vertical, 4)
         .accessibilityElement(children: .combine)
     }
 
@@ -2881,8 +2881,8 @@ struct WorkspaceChat: View {
                     }
                 }
             }
+            if turn.rows.contains(where: { $0.kind == "quota" }) { quotaNotice }
         }
-        if turn.rows.contains(where: { $0.kind == "quota" }) { quotaNotice }
         if !active, turn.rows.last?.turnStatus == "completed", !changes.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
