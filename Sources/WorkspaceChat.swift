@@ -571,7 +571,7 @@ private struct ChatDisclosure<Content: View>: View {
     let initiallyExpanded: Bool
     var liveStart: Int? = nil
     @ViewBuilder let content: () -> Content
-    @Environment(\.chatLayoutChange) private var layoutChange
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var overrideExpanded: Bool?
 
     private var expanded: Bool { overrideExpanded ?? initiallyExpanded }
@@ -579,8 +579,7 @@ private struct ChatDisclosure<Content: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Button {
-                let target = !expanded
-                layoutChange { overrideExpanded = target }
+                overrideExpanded = !expanded
             } label: {
                 HStack(spacing: 8) {
                     if let icon { chatActivityIcon(icon) }
@@ -593,6 +592,7 @@ private struct ChatDisclosure<Content: View>: View {
                     } else { Text(title).lineLimit(1) }
                     Image("OpenAIChevronRight").resizable().scaledToFit().frame(width: 16, height: 16)
                         .rotationEffect(.degrees(expanded ? 90 : 0))
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: expanded)
                     Spacer(minLength: 0)
                 }
                 .frame(minHeight: icon == nil ? 32 : 31)
@@ -611,7 +611,6 @@ private struct ChatDisclosure<Content: View>: View {
             if expanded {
                 content()
                     .padding(.bottom, icon == nil ? 14 : 6)
-                    .transition(.opacity)
             }
         }
         .clipped()
@@ -727,7 +726,6 @@ private struct ChatUserText: View {
     @State private var expanded = false
     @State private var fullHeight: CGFloat = 0
     @State private var limitedHeight: CGFloat = 0
-    @Environment(\.chatLayoutChange) private var layoutChange
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -737,7 +735,8 @@ private struct ChatUserText: View {
                 .lineLimit(expanded ? nil : 7)
                 .textSelection(.enabled)
                 .background(alignment: .topLeading) {
-                    Text(text).font(.system(size: 20)).lineSpacing(6).fixedSize(horizontal: false, vertical: true).hidden()
+                    Text(text).font(.system(size: 20)).lineSpacing(6).lineLimit(8)
+                        .fixedSize(horizontal: false, vertical: true).hidden()
                         .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { fullHeight = $0 }
                         .accessibilityHidden(true)
                 }
@@ -762,12 +761,8 @@ private struct ChatUserText: View {
     }
 
     private func setExpanded(_ target: Bool) {
-        layoutChange { expanded = target }
+        expanded = target
     }
-}
-
-private struct ChatLayoutChangeKey: EnvironmentKey {
-    static let defaultValue: @MainActor (() -> Void) -> Void = { $0() }
 }
 
 private struct ChatScrollRequest: Equatable {
@@ -1442,12 +1437,7 @@ private struct ChatGalleryZoom: UIViewRepresentable {
         }
     }
 }
-private extension EnvironmentValues {
-    var chatLayoutChange: @MainActor (() -> Void) -> Void {
-        get { self[ChatLayoutChangeKey.self] }
-        set { self[ChatLayoutChangeKey.self] = newValue }
-    }
-}
+
 
 struct WorkspaceChat: View {
     @Environment(\.farlinkAccent) private var accent
@@ -1818,7 +1808,7 @@ struct WorkspaceChat: View {
                     truncated: false, added: 1, removed: 1)] : nil)
         }
         messages = []
-        canSend = name != "offline"
+        canSend = name != "offline" && name != "quota-chat"
         draft = name == "plugins" ? "@" : name == "active-draft" ? "补充一个要求" : ""
         pendingID = name == "delivery" ? "fixture-pending" : ""
         outgoingMessages = []
@@ -2118,6 +2108,9 @@ struct WorkspaceChat: View {
                 ])]
         }
         try? await Task.sleep(for: .milliseconds(550))
+        if name == "quota-chat" {
+            timeline = [row("quota-user", kind: "user", text: "请继续处理。"), row("quota", kind: "quota")]
+        }
         switch name {
         case "landscape":
             if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first {
@@ -2252,6 +2245,8 @@ struct WorkspaceChat: View {
                         Button("核对上次操作") { turnAction = pending }
                             .font(.footnote)
                     }
+                    if let run, run.errorCode == "CODEX_USAGE_LIMIT",
+                       !timeline.contains(where: { $0.kind == "quota" && $0.turnId == run.turnId }) { quotaNotice }
                 } else if let error {
                     ContentUnavailableView {
                         Label("无法读取会话", image: "OpenAIInfoCircle")
@@ -2317,9 +2312,6 @@ struct WorkspaceChat: View {
             }
         }
         .scrollDismissesKeyboard(.never)
-        .environment(\.chatLayoutChange) { change in
-            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) { change() }
-        }
         }
     }
 
@@ -2346,7 +2338,8 @@ struct WorkspaceChat: View {
                     .font(.footnote).foregroundStyle(.secondary)
             } else if let error, messages != nil {
                 Text(error).font(.footnote).foregroundStyle(.secondary)
-            } else if messages != nil && loadingRevision == nil && !canSend && connectionError == nil {
+            } else if messages != nil && loadingRevision == nil && !canSend && connectionError == nil &&
+                        timeline.last?.kind != "quota" && run?.errorCode != "CODEX_USAGE_LIMIT" {
                 Text("这段会话暂时只能读取。").font(.footnote).foregroundStyle(.secondary)
             }
             if !pendingID.isEmpty && !submitting && error != nil {
@@ -2588,6 +2581,19 @@ struct WorkspaceChat: View {
         }
     }
 
+    private var quotaNotice: some View {
+        HStack(spacing: 10) {
+            Rectangle().fill(Color(uiColor: .separator)).frame(height: 1).frame(maxWidth: .infinity)
+            Image("OpenAIInfoCircle").resizable().scaledToFit().frame(width: 15, height: 15)
+            Text("你已达到 Codex 所登录的 OpenAI 账户使用额度上限。请稍后再试。")
+                .fixedSize(horizontal: false, vertical: true).layoutPriority(1)
+            Rectangle().fill(Color(uiColor: .separator)).frame(height: 1).frame(maxWidth: .infinity)
+        }
+        .font(.footnote).foregroundStyle(.secondary)
+        .padding(.vertical, 8)
+        .accessibilityElement(children: .combine)
+    }
+
     @ViewBuilder
     private func composerPopover(_ panel: ChatComposerPanel) -> some View {
         Group {
@@ -2818,7 +2824,7 @@ struct WorkspaceChat: View {
         let first = turn.rows.first?.kind == "user" ? turn.rows.first : nil
         let assistant = turn.rows.last { $0.kind == "assistant" }
         let final = !active && assistant?.phase != "commentary" ? assistant : nil
-        let steps = turn.rows.filter { $0.id != first?.id && $0.id != final?.id && $0.activityType != "fileChange" }
+        let steps = turn.rows.filter { $0.id != first?.id && $0.id != final?.id && $0.activityType != "fileChange" && $0.kind != "quota" }
         let changedFiles = Array(Set(turn.rows.filter { $0.activityType == "fileChange" && $0.status != "failed" }
             .flatMap { $0.files ?? [] })).sorted()
         let changes = combinedChanges(turn.rows)
@@ -2876,6 +2882,7 @@ struct WorkspaceChat: View {
                 }
             }
         }
+        if turn.rows.contains(where: { $0.kind == "quota" }) { quotaNotice }
         if !active, turn.rows.last?.turnStatus == "completed", !changes.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
@@ -3082,12 +3089,9 @@ struct WorkspaceChat: View {
                 Text(command).font(.system(.footnote, design: .monospaced)).textSelection(.enabled)
             }
             if !output.isEmpty {
-                ScrollView {
-                    Text(output).font(.system(.caption, design: .monospaced))
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .frame(maxHeight: 180)
+                Text(output).font(.system(.caption, design: .monospaced))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             ForEach(Array((row.files ?? []).enumerated()), id: \.offset) { _, file in
                 Label(file, image: "OpenAIFile").font(.footnote)
@@ -3203,6 +3207,7 @@ struct WorkspaceChat: View {
     }
 
     private var runError: String? {
+        if run?.errorCode == "CODEX_USAGE_LIMIT" { return nil }
         if run?.errorCode == "CODEX_LOGIN_REQUIRED" {
             return "电脑上的 Codex 登录已失效。请在电脑上重新登录后再试。"
         }

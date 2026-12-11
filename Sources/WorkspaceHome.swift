@@ -546,6 +546,10 @@ private struct WorkspaceDashboard: View {
                 dashboardTrailing {
                     if session.activity == "running", state.device?.online == true {
                         WorkspaceRunningIndicator()
+                    } else if session.activity == "quota" || session.activity == "interrupted" {
+                        Image("OpenAIInfoCircle").resizable().scaledToFit()
+                            .frame(width: 16, height: 16).foregroundStyle(.red)
+                            .accessibilityLabel(session.activity == "quota" ? "Codex 使用额度已用完" : "已中断")
                     } else if preference.unread {
                         Circle().fill(accent).frame(width: 8, height: 8)
                             .accessibilityLabel("未读")

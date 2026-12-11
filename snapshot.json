@@ -1,5 +1,5 @@
 {
-  "snapshot": "61c77204ec58677b1c6b3f9e1aaf48f5d91192841cf1770f47bf2a55d1b7753e",
+  "snapshot": "7d40ec8878d327180ecb410b3554e06cfd8519ab8c2da9e9770e42f66989fef1",
   "files": {
     ".gitattributes": "705fd4d6451a31d36b3df7de96f83f30ac976c9b4a6d1e51671d8e2f33e2d0da",
     ".github/workflows/ui.yml": "f0615d44be962e986bf4b6ce3bceac86a2a4d28ed81b0044cb82d9dbef9471dc",
@@ -127,9 +127,9 @@
     "Sources/FarlinkApp.swift": "5add7dc2474a56609144584eb6d7c20bad5938d9104ffcdca1357c15310c357f",
     "Sources/PreviewMocks.swift": "a38876983351e3d2e6d1acf947ac630348338fc4007eb36241fbeb8fb60d6f34",
     "Sources/WorkspaceCacheModels.swift": "53301bac91aceca95003d3274e421b15eec61b273d3a1a09432240f65300c3ae",
-    "Sources/WorkspaceChat.swift": "b431d98cccac30f838a5a020d8e45dc782a77d54bdd0fd9b332c6a13a1c66e0f",
-    "Sources/WorkspaceHome.swift": "0970824076ba5a084132b3c8b63b82b750a2c1b46a6ca5ed55238ebf3ec8a16c",
-    "scripts/capture-chat.sh": "2f17eb8598a9b3ea0f89c46e164a2d7b3d56856b5cde797aa5bea5e2614a1215",
+    "Sources/WorkspaceChat.swift": "092bf7b05d198e2841975c5ba0f2d7fd6bf3d33d4a01c1f2cfdc987e5cbeddbe",
+    "Sources/WorkspaceHome.swift": "e18d01c5ebb61dd3821f99617d33a7b5cfaabc64c805ed0d9cdc12a721d82655",
+    "scripts/capture-chat.sh": "eee6a79edf387c870c46975cca93b7a9fdaf747cd18d3ae3e1489733d2369e34",
     "scripts/check-recording.swift": "b02a6b0d0608d1d87a0021fe1b7b9be7680dcf3cb6b1d6ebe968cbfad8bc6c27",
     "scripts/check-screenshot.swift": "ecb8f1ebf8afb04602245c28cbb83b3195bfe2aa9a2e43ab98c31c1f4ff5b12e"
   }
