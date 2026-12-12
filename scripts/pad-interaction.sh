@@ -59,6 +59,21 @@ final class Split: XCTestCase {
         }
         XCUIDevice.shared.orientation = .portrait
         capture("portrait-again")
+        XCTAssertTrue(app.keyboards.firstMatch.exists)
+        app.terminate()
+        app.launchEnvironment["FARLINK_CHAT_CAPTURE"] = "pad-interactive"
+        app.launch()
+        let row = app.descendants(matching: .any).matching(identifier: "演示工作").firstMatch
+        if row.waitForExistence(timeout: 4) {
+            row.tap()
+            capture("selected")
+        }
+        let settings = app.descendants(matching: .any).matching(identifier: "设置").firstMatch
+        if settings.waitForExistence(timeout: 4) {
+            settings.tap()
+            capture("settings-start")
+            XCTAssertTrue(app.staticTexts["选择一项设置以查看详情"].exists)
+        }
     }
 }
 SWIFT

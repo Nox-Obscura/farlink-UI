@@ -245,6 +245,7 @@ struct WorkspaceHome: View {
             #if CHAT_CAPTURE
             let fixture = ProcessInfo.processInfo.environment["FARLINK_CHAT_CAPTURE"]
             if let fixture, fixture.hasPrefix("pad-") {
+                guard fixture != "pad-interactive" else { return }
                 if fixture.hasPrefix("pad-settings") {
                     tab = .settings
                     settingColumns = .all
@@ -315,7 +316,7 @@ struct WorkspaceHome: View {
                         WorkspaceEmptyPage(title: "文件", message: "文件尚未开放", icon: "OpenAIFile")
                     }
                 }
-                Tab(value: WorkspaceTab.settings, role: .search) {
+                Tab(value: WorkspaceTab.settings, role: isPad ? nil : .search) {
                     settingsTab
                 } label: {
                     Label {
@@ -764,9 +765,18 @@ private struct WorkspaceDashboard: View {
         }
     }
 
+    @ViewBuilder private func chatLink<Content: View>(_ session: WorkspaceSession, device: String,
+                                                      @ViewBuilder label: () -> Content) -> some View {
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            Button { openSession(device, session) } label: { label() }
+        } else {
+            NavigationLink(value: WorkspaceDestination.session(device: device, entry: session), label: label)
+        }
+    }
+
     private func row(_ session: WorkspaceSession, device: String) -> some View {
         let preference = state.preference(for: session, device: device)
-        return NavigationLink(value: WorkspaceDestination.session(device: device, entry: session)) {
+        return chatLink(session, device: device) {
             HStack(spacing: 9) {
                 Text(session.title).foregroundStyle(.primary)
                     .lineLimit(1).truncationMode(.tail)
