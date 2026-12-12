@@ -1,5 +1,5 @@
 {
-  "snapshot": "886f3bca81da820a5dafbf42179e044614619067160e85e8622a36ca6dfb333a",
+  "snapshot": "b6ff1e3faa58b954066fe10d19a9c8afce184524cc7f74e6161a1ca501600f3b",
   "files": {
     ".gitattributes": "705fd4d6451a31d36b3df7de96f83f30ac976c9b4a6d1e51671d8e2f33e2d0da",
     ".github/workflows/ui.yml": "387b56a997820e785ef3aaf30debbfaaa5da9889ae1af12fa56cf89f237318ed",
@@ -128,7 +128,7 @@
     "Sources/PlatformAppearance.swift": "5d009763b535a2e546e7e322a50907a504211b8362e66c6810563b422c519f8b",
     "Sources/PreviewMocks.swift": "a38876983351e3d2e6d1acf947ac630348338fc4007eb36241fbeb8fb60d6f34",
     "Sources/WorkspaceCacheModels.swift": "53301bac91aceca95003d3274e421b15eec61b273d3a1a09432240f65300c3ae",
-    "Sources/WorkspaceChat.swift": "0a75286397bb6458fc1607f5c0014f7934c195fc559f568ffa95b8efea155c7e",
+    "Sources/WorkspaceChat.swift": "43be43173c13cfba47650c79478167683d58072a25e6d8083ee7dffb419e9e9c",
     "Sources/WorkspaceHome.swift": "e3e2cb7fc1247bff3c329418f14f07d7e40629a793f46c55b3b992712ef93456",
     "Sources/WorkspaceTransfer.swift": "a08971d474713d52d21ef40c4516cd9649203fabca669a9f7466488ff5e86f8c",
     "scripts/capture-chat.sh": "f483a3bba68074951ce28fe0f678ef51c244f7e59b5b89ca5cb6f5bf9eac28dc",

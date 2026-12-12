@@ -1659,6 +1659,15 @@ struct WorkspaceChat: View {
         _pendingChatRequest = AppStorage(wrappedValue: "", key + ".pending-request")
     }
 
+    private var chatNotice: String? {
+        if let downloadingFile { return "正在下载 \(downloadingFile)" }
+        if let failure = error ?? pagingError ?? connectionError { return failure }
+        if messages != nil && loadingRevision == nil && !canSend && timeline.last?.kind != "quota" && run?.errorCode != "CODEX_USAGE_LIMIT" {
+            return "这段会话暂时只能读取。"
+        }
+        return nil
+    }
+
     private var running: Bool { run?.status == "running" }
 
     private var activeTurnId: String? { running ? run?.turnId : externalTurnId }
