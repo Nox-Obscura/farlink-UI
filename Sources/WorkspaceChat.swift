@@ -1753,7 +1753,10 @@ struct WorkspaceChat: View {
                       working: "-旧输入区\n+独立输入区", staged: "", truncated: false)
             }
         }
-        .task { await prepareCapture(ProcessInfo.processInfo.environment["FARLINK_CHAT_CAPTURE"] ?? "compact") }
+        .task {
+            let fixture = ProcessInfo.processInfo.environment["FARLINK_CHAT_CAPTURE"] ?? "compact"
+            await prepareCapture(fixture == "pad-keyboard" ? "focused" : fixture)
+        }
         .refreshable { await loadOlder() }
         .fullScreenCover(item: $gallery, onDismiss: {
             if restoreGalleryFocus {

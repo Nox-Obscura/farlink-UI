@@ -54,10 +54,13 @@ jobs:
           fi
           phone=""
           pad=""
+          interaction=false
           for state in $FARLINK_CAPTURE_STATES; do
+            if [[ "$state" == pad-interaction ]]; then interaction=true; continue; fi
             if [[ "$state" == pad-* ]]; then pad="$pad $state"; else phone="$phone $state"; fi
           done
           if [[ -n "$pad" ]]; then FARLINK_FORM_FACTOR=ipad FARLINK_CAPTURE_STATES="$pad" bash scripts/capture-chat.sh; fi
+          if $interaction; then bash scripts/pad-interaction.sh; fi
           if [[ -n "$phone" ]]; then FARLINK_CAPTURE_STATES="$phone" bash scripts/capture-chat.sh; fi
       - name: Record completed screenshot provenance
         if: success()

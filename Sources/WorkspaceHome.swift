@@ -246,6 +246,7 @@ struct WorkspaceHome: View {
             let fixture = ProcessInfo.processInfo.environment["FARLINK_CHAT_CAPTURE"]
             if let fixture, fixture.hasPrefix("pad-") {
                 if fixture.hasPrefix("pad-settings") {
+                    try? await Task.sleep(for: .milliseconds(350))
                     tab = .settings
                     if fixture == "pad-settings-detail" { settingDetail = .appearance }
                 } else if fixture != "pad-empty", let first = state.sessions.first, let key = state.selected {
@@ -535,7 +536,7 @@ private struct WorkspaceDashboard: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
-                Image("FarlinkWordmark").resizable().scaledToFit().frame(width: 128)
+                Image("FarlinkWordmark").resizable().scaledToFit().frame(width: UIDevice.current.userInterfaceIdiom == .pad ? 94 : 128)
                     .accessibilityLabel("Farlink")
             }
             .farlinkHideSharedBackground()
