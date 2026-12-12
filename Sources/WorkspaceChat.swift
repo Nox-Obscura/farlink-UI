@@ -579,7 +579,7 @@ private struct ChatDisclosure<Content: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Button {
-                overrideExpanded = !expanded
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.20)) { overrideExpanded = !expanded }
             } label: {
                 HStack(spacing: 8) {
                     if let icon { chatActivityIcon(icon) }
@@ -722,6 +722,7 @@ private struct ChatInlineImage: View {
 }
 
 private struct ChatUserText: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let text: String
     @State private var expanded = false
     @State private var fullHeight: CGFloat = 0
@@ -761,7 +762,7 @@ private struct ChatUserText: View {
     }
 
     private func setExpanded(_ target: Bool) {
-        expanded = target
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.20)) { expanded = target }
     }
 }
 
@@ -1590,6 +1591,7 @@ struct WorkspaceChat: View {
     @State private var inspectedRequest: ChatRequest?
     @State private var requestReceiptLabel: String?
     @State private var checkingRequest = false
+    @State private var offerQueue = false
     @State private var canSend = false
     @State private var submitting = false
     @State private var stopping = false
@@ -1720,6 +1722,7 @@ struct WorkspaceChat: View {
             }
             panelOverlay
         }
+        .frame(maxWidth: UIDevice.current.userInterfaceIdiom == .pad ? 820 : .infinity)
         .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width in
             viewportWidth = width
         }
@@ -1727,7 +1730,7 @@ struct WorkspaceChat: View {
         .navigationTitle(session.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
-        .toolbar(.hidden, for: .tabBar)
+        .toolbar(UIDevice.current.userInterfaceIdiom == .pad ? .automatic : .hidden, for: .tabBar)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button { showingWorkspace = true } label: {
@@ -1856,6 +1859,10 @@ struct WorkspaceChat: View {
                 case .failure: error = "无法读取所选文件。"
                 }
             }
+        }
+        .confirmationDialog("电脑正在执行任务，尚未同步当前轮次。", isPresented: $offerQueue, titleVisibility: .visible) {
+            Button("完成后发送") { Task { await submit(queued: true) } }
+            Button("取消", role: .cancel) {}
         }
         .confirmationDialog("结束发送核对", isPresented: $confirmingReset, titleVisibility: .visible) {
             Button("保留草稿") { restoreOutgoingDraft(); error = nil }
@@ -2845,7 +2852,8 @@ struct WorkspaceChat: View {
                     .frame(width: 44, height: 44)
             }
             .buttonStyle(.plain)
-            .disabled(submitting || !pendingID.isEmpty || !canSend || ((running || externalRunning) && activeTurnId == nil))
+            .disabled(submitting || !pendingID.isEmpty || !canSend)
+            .opacity(submitting || !pendingID.isEmpty || !canSend ? 0.45 : 1)
             .accessibilityLabel("发送消息")
             .contextMenu {
                 if (running || externalRunning), hasDraft, pendingID.isEmpty {

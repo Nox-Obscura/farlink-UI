@@ -30,7 +30,7 @@ import SwiftUI
             if fixture == "scroll-reopen" {
                 ChatReopenCapture(flow: flow)
             } else if ["workspace-tabs", "workspace-files", "workspace-transfer"].contains(fixture) ||
-                        fixture?.hasPrefix("banner-") == true, let account = flow.session?.account {
+                        fixture?.hasPrefix("banner-") == true || fixture?.hasPrefix("pad-") == true, let account = flow.session?.account {
                 WorkspaceHome(account: account, flow: flow)
             } else {
                 NavigationStack {

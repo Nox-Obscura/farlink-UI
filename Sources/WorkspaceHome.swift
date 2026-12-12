@@ -12,6 +12,16 @@ struct WorkspaceDevice: Codable, Identifiable, Hashable, Sendable {
     var authorizedAt: Int64? = nil
     var managed: Bool? = nil
     var managedOwner: Bool? = nil
+
+    static func computer(_ key: String) -> String {
+        key.hasSuffix("~claude") ? String(key.dropLast(7)) : key
+    }
+
+    static func rpc(_ name: String, on key: String) -> String {
+        key.hasSuffix("~claude") ? "claude." + name : name
+    }
+
+    func key(_ agent: String) -> String { agent == "claude" ? id + "~claude" : id }
 }
 
 struct WorkspaceSession: Codable, Identifiable, Hashable, Sendable {
@@ -41,7 +51,7 @@ private struct HomeChatPreference: Codable, Sendable {
     var unread = false
 }
 
-private enum WorkspaceDestination: Hashable {
+enum WorkspaceDestination: Hashable {
     case account, devices, search, appearance, historyCache, notifications
     case session(device: String, entry: WorkspaceSession)
 }
@@ -85,14 +95,24 @@ private struct WorkspaceSharedReviewPresenter: ViewModifier {
     private var catalogs: [String: [WorkspaceSession]] = [:]
     private var observedDevices: Set<String> = []
     private var chatPreferences: [String: HomeChatPreference] = [:]
-    var device: WorkspaceDevice? { devices.first { $0.id == selected } }
+    var agents: [String: [String]] = [:]
+    var device: WorkspaceDevice? { devices.first { $0.id == selected.map(WorkspaceDevice.computer) } }
 
     func refresh(_ flow: AuthFlow, selecting id: String? = nil) async {
-        if let id { selected = id }
+        if let id {
+            selected = id
+            applyCatalog([.init(id: "sample", title: id.hasSuffix("~claude") ? "设计说明" : "演示工作", draft: false,
+                archived: false, project: .init(id: "sample-project", name: "样例项目", assigned: true))], device: id)
+        }
         guard devices.isEmpty, selected == nil else { return }
         selected = "demo-studio"
         devices = [.init(id: "demo-studio", name: "DEMO-STUDIO", online: true, expires: 1_900_000_000_000,
                          platform: "Windows", authorizedVia: "iPhone")]
+        if ProcessInfo.processInfo.environment["FARLINK_CHAT_CAPTURE"]?.hasPrefix("pad-") == true {
+            devices.append(.init(id: "demo-notebook", name: "Notebook", online: true, expires: 1_900_000_000_000,
+                                 platform: "Windows", authorizedVia: "iPad"))
+            agents = ["demo-studio": ["codex","claude"], "demo-notebook": ["codex","claude"]]
+        }
         connectionUnconfirmed = false
         applyCatalog([.init(id: "demo-chat", title: "演示工作", draft: false, archived: false,
                             project: .init(id: "demo-project", name: "Farlink", assigned: true))], device: "demo-studio")
@@ -167,6 +187,13 @@ struct WorkspaceHome: View {
     var checkForUpdate: (@MainActor () async -> Void)? = nil
     @Environment(\.scenePhase) private var scenePhase
     @State private var state = WorkspaceState()
+    @State private var chatDetail: WorkspaceDestination?
+    @State private var settingDetail: WorkspaceDestination?
+    @State private var chatColumns: NavigationSplitViewVisibility = .all
+    @State private var settingColumns: NavigationSplitViewVisibility = .all
+    @State private var chatColumn: NavigationSplitViewColumn = .sidebar
+    @State private var settingColumn: NavigationSplitViewColumn = .sidebar
+    private var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
     @State private var tab = WorkspaceTab.codex
     @State private var codexPath: [WorkspaceDestination] = []
     @State private var settingsPath: [WorkspaceDestination] = []
@@ -185,6 +212,13 @@ struct WorkspaceHome: View {
 
     var body: some View {
         tabs
+        .onChange(of: state.selected) { _, key in
+            if case let .session(device, _) = chatDetail, device != key {
+                chatDetail = nil
+                chatColumn = .sidebar
+                chatColumns = .all
+            }
+        }
         .overlay(alignment: .top) {
             FarlinkStatusBanner(text: bannerText, busy: foregroundSync && state.loading, hidden: isSearching)
                 .padding(.top, 54)
@@ -210,6 +244,27 @@ struct WorkspaceHome: View {
             }
             #if CHAT_CAPTURE
             let fixture = ProcessInfo.processInfo.environment["FARLINK_CHAT_CAPTURE"]
+            if let fixture, fixture.hasPrefix("pad-") {
+                if fixture.hasPrefix("pad-settings") {
+                    tab = .settings
+                    if fixture == "pad-settings-detail" { settingDetail = .appearance }
+                } else if fixture != "pad-empty", let first = state.sessions.first, let key = state.selected {
+                    openSession(key, first)
+                    if fixture == "pad-sidebar" { chatColumns = .detailOnly }
+                    if fixture == "pad-switch" {
+                        try? await Task.sleep(for: .milliseconds(350))
+                        chatColumns = .detailOnly
+                        try? await Task.sleep(for: .milliseconds(350))
+                        await state.refresh(flow, selecting: "demo-notebook~claude")
+                        if let next = state.sessions.first, let selected = state.selected { openSession(selected, next) }
+                    }
+                }
+                if fixture == "pad-landscape" || fixture == "pad-switch" {
+                    UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first?
+                        .requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight))
+                }
+                return
+            }
             if fixture == "workspace-files" || fixture == "workspace-transfer" {
                 tab = fixture == "workspace-files" ? .files : .transfer
                 return
@@ -230,7 +285,12 @@ struct WorkspaceHome: View {
 
     private var selectedTab: Binding<WorkspaceTab> {
         Binding(get: { tab }, set: { selected in
-            if selected == .settings { settingsPath.removeAll() }
+            if selected == .settings {
+                settingsPath.removeAll()
+                settingDetail = nil
+                settingColumn = .sidebar
+                settingColumns = .all
+            }
             tab = selected
         })
     }
@@ -240,9 +300,7 @@ struct WorkspaceHome: View {
         if #available(iOS 18, *) {
             TabView(selection: selectedTab) {
                 Tab("Codex", image: "OpenAICode", value: WorkspaceTab.codex) {
-                    NavigationStack(path: $codexPath) {
-                        destinations(WorkspaceDashboard(state: state, flow: flow, openSession: openSession))
-                    }
+                    codexTab
                 }
                 Tab("互传", image: "OpenAICompareArrows", value: WorkspaceTab.transfer) {
                     WorkspaceTransfer(state: state, flow: flow)
@@ -253,9 +311,7 @@ struct WorkspaceHome: View {
                     }
                 }
                 Tab(value: WorkspaceTab.settings, role: .search) {
-                    NavigationStack(path: $settingsPath) {
-                        destinations(WorkspaceSettings(state: state, checkForUpdate: checkForUpdate))
-                    }
+                    settingsTab
                 } label: {
                     Label {
                         Text("设置")
@@ -270,9 +326,7 @@ struct WorkspaceHome: View {
             }
         } else {
             TabView(selection: selectedTab) {
-                NavigationStack(path: $codexPath) {
-                    destinations(WorkspaceDashboard(state: state, flow: flow, openSession: openSession))
-                }
+                codexTab
                 .tabItem { Label("Codex", image: "OpenAICode") }
                 .tag(WorkspaceTab.codex)
                 WorkspaceTransfer(state: state, flow: flow)
@@ -283,17 +337,80 @@ struct WorkspaceHome: View {
                 }
                 .tabItem { Label("文件", image: "OpenAIFile") }
                 .tag(WorkspaceTab.files)
-                NavigationStack(path: $settingsPath) {
-                    destinations(WorkspaceSettings(state: state, checkForUpdate: checkForUpdate))
-                }
+                settingsTab
                 .tabItem { Label("设置", image: "OpenAISettingsCog") }
                 .tag(WorkspaceTab.settings)
             }
         }
     }
 
+    @ViewBuilder private var codexTab: some View {
+        if isPad {
+            NavigationSplitView(columnVisibility: $chatColumns, preferredCompactColumn: $chatColumn) {
+                NavigationStack(path: Binding(get: { codexPath }, set: { path in
+                    if case let .session(device, entry) = path.last {
+                        openSession(device, entry)
+                    } else { codexPath = path }
+                })) {
+                    destinations(WorkspaceDashboard(state: state, flow: flow, openSession: openSession))
+                }
+                .navigationSplitViewColumnWidth(min: 255, ideal: 300, max: 365)
+            } detail: {
+                NavigationStack {
+                    if let chatDetail {
+                        destination(chatDetail).id(chatDetail)
+                    } else {
+                        placeholder("OpenAIChat", "选择一个会话以开始")
+                    }
+                }
+            }
+            .navigationSplitViewStyle(.balanced)
+        } else {
+            NavigationStack(path: $codexPath) {
+                destinations(WorkspaceDashboard(state: state, flow: flow, openSession: openSession))
+            }
+        }
+    }
+
+    @ViewBuilder private var settingsTab: some View {
+        if isPad {
+            NavigationSplitView(columnVisibility: $settingColumns, preferredCompactColumn: $settingColumn) {
+                WorkspaceSettings(state: state, checkForUpdate: checkForUpdate,
+                    selection: Binding(get: { settingDetail }, set: { choice in
+                        settingDetail = choice
+                        settingColumn = .detail
+                        settingColumns = .all
+                    }))
+                    .navigationSplitViewColumnWidth(min: 270, ideal: 320, max: 390)
+            } detail: {
+                NavigationStack {
+                    if let settingDetail {
+                        destination(settingDetail)
+                    } else {
+                        placeholder("OpenAISettingsCog", "选择一项设置以查看详情")
+                    }
+                }.id(settingDetail)
+            }
+            .navigationSplitViewStyle(.balanced)
+        } else {
+            NavigationStack(path: $settingsPath) {
+                destinations(WorkspaceSettings(state: state, checkForUpdate: checkForUpdate))
+            }
+        }
+    }
+
+    private func placeholder(_ image: String, _ text: String) -> some View {
+        VStack(spacing: 14) {
+            Image(image).resizable().scaledToFit().frame(width: 52, height: 52)
+            Text(text).font(.headline)
+        }.foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
     private func destinations<Content: View>(_ content: Content) -> some View {
-        content.navigationDestination(for: WorkspaceDestination.self) { target in
+        content.navigationDestination(for: WorkspaceDestination.self) { target in destination(target) }
+    }
+
+    @ViewBuilder private func destination(_ target: WorkspaceDestination) -> some View {
             switch target {
             case .account: AccountHome(account: account, flow: flow)
             case .devices: WorkspaceDevicesPage(state: state, flow: flow)
@@ -311,16 +428,24 @@ struct WorkspaceHome: View {
             case let .session(device, entry):
                 WorkspaceChat(device: device, session: entry, flow: flow, openSession: openSession)
                     .onPreferenceChange(ChatConnectionNotice.self) { notice in
-                        if tab == .codex, codexPath.last == target { state.chatConnectionError = notice }
+                        if tab == .codex, codexPath.last == target || chatDetail == target { state.chatConnectionError = notice }
                     }
                     .task { await state.markRead(entry, device: device, account: account.id) }
-                    .onDisappear { Task { await state.markRead(entry, device: device, account: account.id) } }
+                    .onDisappear {
+                        state.chatConnectionError = nil
+                        Task { await state.markRead(entry, device: device, account: account.id) }
+                    }
             }
-        }
     }
 
     private func openSession(_ device: String, _ entry: WorkspaceSession) {
-        codexPath.append(.session(device: device, entry: entry))
+        if isPad {
+            chatDetail = .session(device: device, entry: entry)
+            chatColumn = .detail
+            chatColumns = .all
+        } else {
+            codexPath.append(.session(device: device, entry: entry))
+        }
         Task { await state.remember(entry, device: device, account: account.id) }
     }
 }
@@ -520,28 +645,39 @@ private struct WorkspaceDashboard: View {
     }
 
     private func catalog(_ device: WorkspaceDevice) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Menu {
-                ForEach(WorkspaceDeviceGroup.displayGroups(state.devices)) { group in
-                    let selected = group.primary
-                    Button {
-                        Task { await state.refresh(flow, selecting: selected.id) }
-                    } label: {
-                        if device.id == selected.id { Label(selected.name, image: "OpenAICheck") }
-                        else { Text(selected.name) }
+        let key = state.selected ?? device.id
+        let multi = state.devices.count > 1
+        let label = device.name + ((state.agents[device.id]?.count ?? 1) > 1 || key.hasSuffix("~claude")
+            ? (key.hasSuffix("~claude") ? " · Claude Code" : " · OpenAI Codex") : "")
+        return VStack(alignment: .leading, spacing: 12) {
+            if multi || (state.agents[device.id]?.count ?? 1) > 1 {
+                Menu {
+                    ForEach(state.devices) { pc in
+                        let options = state.agents[pc.id] ?? ["codex"]
+                        if multi && options.count > 1 {
+                            Section(pc.name) {
+                                ForEach(options, id: \.self) { agent in
+                                    environmentButton(pc, agent, key, false)
+                                }
+                            }
+                        } else {
+                            ForEach(options, id: \.self) { agent in
+                                environmentButton(pc, agent, key, multi)
+                            }
+                        }
                     }
-                }
-                NavigationLink("管理设备", value: WorkspaceDestination.devices)
-            } label: {
-                Label(device.name, image: "OpenAIDesktop")
+                    NavigationLink("管理设备", value: WorkspaceDestination.devices)
+                } label: { Label(label, image: "OpenAIDesktop") }
+                .font(.subheadline)
+            } else {
+                Label(label, image: "OpenAIDesktop").font(.subheadline).foregroundStyle(.tint)
             }
-            .font(.subheadline)
             if !device.online || state.connectionUnconfirmed {
                 Text(state.connectionUnconfirmed ? "连接状态无法确认 · 已显示本机记录" : "电脑离线 · 已显示本机记录")
                     .font(.footnote).foregroundStyle(.secondary)
             }
             dashboardGroup("项目", expanded: projectsExpanded, toggle: { projectsExpanded.toggle() }) {
-                let grouped = Dictionary(grouping: state.visibleSessions(device: device.id).compactMap { session in
+                let grouped = Dictionary(grouping: state.visibleSessions(device: key).compactMap { session in
                     session.project.map { (session: session, project: $0) }
                 }, by: { $0.project.id })
                 ForEach(grouped.keys.sorted(), id: \.self) { key in
@@ -551,14 +687,14 @@ private struct WorkspaceDashboard: View {
                                        toggle: {
                             if !expandedProjects.insert(key).inserted { expandedProjects.remove(key) }
                         }) {
-                            ForEach(entries, id: \.session.id) { row($0.session, device: device.id) }
+                            ForEach(entries, id: \.session.id) { row($0.session, device: key) }
                         }
                     }
                 }
             }
             dashboardGroup("最近", expanded: recentExpanded, toggle: { recentExpanded.toggle() }) {
-                ForEach(state.visibleSessions(device: device.id)) { row($0, device: device.id) }
-                if state.visibleSessions(device: device.id).isEmpty && state.error == nil {
+                ForEach(state.visibleSessions(device: key)) { row($0, device: key) }
+                if state.visibleSessions(device: key).isEmpty && state.error == nil {
                     Text("这台电脑的 Farlink 工作区暂无会话").foregroundStyle(.secondary).padding(.vertical, 12)
                 }
             }
@@ -611,6 +747,16 @@ private struct WorkspaceDashboard: View {
 
     private func dashboardTrailing<Content: View>(@ViewBuilder content: () -> Content) -> some View {
         content().frame(width: 18, height: 18, alignment: .center)
+    }
+
+    private func environmentButton(_ pc: WorkspaceDevice, _ agent: String, _ key: String, _ computerOnly: Bool) -> some View {
+        let title = computerOnly ? pc.name : (agent == "claude" ? "Claude Code" : "OpenAI Codex")
+        return Button {
+            Task { await state.refresh(flow, selecting: pc.key(agent)) }
+        } label: {
+            if key == pc.key(agent) { Label(title, image: "OpenAICheck") }
+            else { Text(title) }
+        }
     }
 
     private func row(_ session: WorkspaceSession, device: String) -> some View {
@@ -700,32 +846,46 @@ struct WorkspaceRunningIndicator: View {
 struct WorkspaceSettings: View {
     let state: WorkspaceState
     var checkForUpdate: (@MainActor () async -> Void)? = nil
+    var selection: Binding<WorkspaceDestination?>? = nil
+
+    @ViewBuilder private func setting<Content: View>(_ target: WorkspaceDestination, @ViewBuilder label: () -> Content) -> some View {
+        if let selection {
+            Button { selection.wrappedValue = target } label: {
+                label().frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .listRowBackground(selection.wrappedValue == target ? Color.accentColor.opacity(0.12) : Color(uiColor: .secondarySystemGroupedBackground))
+        } else {
+            NavigationLink(value: target, label: label)
+        }
+    }
+
     @State private var checkingUpdates = false
 
     var body: some View {
         List {
             Section("账户") {
-                NavigationLink(value: WorkspaceDestination.account) {
+                setting(WorkspaceDestination.account) {
                     Label("账户", image: "OpenAIUser")
                 }
             }
             Section("连接与通知") {
-                NavigationLink(value: WorkspaceDestination.devices) {
+                setting(WorkspaceDestination.devices) {
                     LabeledContent {
                         Text(state.devices.isEmpty ? "未配对" : state.devices.contains(where: \.online) ? "在线" : "离线")
                     } label: {
                         Label("设备", image: "OpenAIDesktop")
                     }
                 }
-                NavigationLink(value: WorkspaceDestination.notifications) {
+                setting(WorkspaceDestination.notifications) {
                     Label("通知", image: "OpenAIBell")
                 }
             }
             Section("外观与存储") {
-                NavigationLink(value: WorkspaceDestination.appearance) {
+                setting(WorkspaceDestination.appearance) {
                     Label("外观", image: "OpenAIMoon")
                 }
-                NavigationLink(value: WorkspaceDestination.historyCache) {
+                setting(WorkspaceDestination.historyCache) {
                     Label("聊天历史缓存", image: "OpenAIStorage")
                 }
             }

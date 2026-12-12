@@ -35,7 +35,7 @@ runtime_major="${FARLINK_SIMULATOR_MAJOR:-26}"
 xcrun --sdk iphonesimulator swiftc -D CHAT_CAPTURE -swift-version 6 -module-name Farlink -sdk "$sdk" \
     -target "$(uname -m)-apple-ios$minimum-simulator" -parse-as-library Sources/*.swift -o "$app/Farlink"
 xcrun --sdk iphonesimulator actool Assets.xcassets --compile "$app" --app-icon AppIcon --alternate-app-icon AppIconWhite --alternate-app-icon AppIconBlack \
-    --platform iphonesimulator --minimum-deployment-target "$minimum" --target-device iphone \
+    --platform iphonesimulator --minimum-deployment-target "$minimum" --target-device iphone --target-device ipad \
     --output-partial-info-plist "$work/asset-info.plist"
 cp Info.plist "$app/Info.plist"
 /usr/libexec/PlistBuddy -c "Merge $work/asset-info.plist" "$app/Info.plist"
@@ -46,14 +46,18 @@ sim="$(simctl list devices available -j | python3 -c '
 import json,sys
 devices=json.load(sys.stdin)["devices"]
 major=sys.argv[1]
-for name in ["iPhone 16 Pro", "iPhone 17 Pro", "iPhone 17", "iPhone 16", "iPhone 15 Pro", "iPhone 15"]:
+names = ["iPhone 16 Pro", "iPhone 17 Pro", "iPhone 17", "iPhone 16", "iPhone 15 Pro", "iPhone 15"]
+if sys.argv[2] == "ipad":
+    names = sorted({d["name"] for group in devices.values() for d in group if d["name"].startswith("iPad")},
+                   key=lambda n: ("11-inch" not in n,n))
+for name in names:
     for runtime, group in devices.items():
         if runtime.rsplit(".", 1)[-1].startswith("iOS-" + major + "-"):
             for device in group:
                 if device["name"] == name:
                     print(device["udid"]); sys.exit(0)
 sys.exit("No supported iOS " + major + " iPhone simulator is installed")
-' "$runtime_major")"
+' "$runtime_major" "${FARLINK_FORM_FACTOR:-iphone}")"
 defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool NO
 simctl boot "$sim" || simctl list devices booted | grep -q "$sim"
 simctl bootstatus "$sim" -b

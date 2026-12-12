@@ -52,7 +52,13 @@ jobs:
             runtime="$(xcrun simctl list runtimes available -j | python3 -c 'import json,sys; print(next(r["identifier"] for r in json.load(sys.stdin)["runtimes"] if r["isAvailable"] and r["version"].startswith(sys.argv[1] + ".") and "iOS" in r["identifier"]))' "$FARLINK_SIMULATOR_MAJOR")"
             xcrun simctl create "iPhone 15 Pro" com.apple.CoreSimulator.SimDeviceType.iPhone-15-Pro "$runtime"
           fi
-          bash scripts/capture-chat.sh
+          phone=""
+          pad=""
+          for state in $FARLINK_CAPTURE_STATES; do
+            if [[ "$state" == pad-* ]]; then pad="$pad $state"; else phone="$phone $state"; fi
+          done
+          if [[ -n "$pad" ]]; then FARLINK_FORM_FACTOR=ipad FARLINK_CAPTURE_STATES="$pad" bash scripts/capture-chat.sh; fi
+          if [[ -n "$phone" ]]; then FARLINK_CAPTURE_STATES="$phone" bash scripts/capture-chat.sh; fi
       - name: Record completed screenshot provenance
         if: success()
         run: |
