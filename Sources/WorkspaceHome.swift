@@ -397,7 +397,7 @@ private struct WorkspaceDashboard: View {
                     ContentUnavailableView {
                         Label(state.devices.isEmpty ? "尚未连接电脑" : state.connectionUnconfirmed ? "连接状态无法确认" : "电脑离线", image: "OpenAIDesktop")
                     } description: {
-                        Text(state.error ?? (state.devices.isEmpty ? "配对后可查看电脑上的 Codex 会话。" : "启动电脑上的 Farlink 连接程序。"))
+                        Text(state.devices.isEmpty ? "配对后可查看电脑上的 Codex 会话。" : "启动电脑上的 Farlink 连接程序。")
                     } actions: {
                         NavigationLink("管理设备", value: WorkspaceDestination.devices).farlinkGlassButton()
                     }
@@ -449,9 +449,7 @@ private struct WorkspaceDashboard: View {
             Button("归档", role: .destructive) { Task { await change(entry, title: nil) } }
             Button("取消", role: .cancel) {}
         }
-        .alert("无法更新聊天", isPresented: Binding(get: { actionError != nil }, set: { if !$0 { actionError = nil } })) {
-            Button("确定", role: .cancel) {}
-        } message: { Text(actionError ?? "") }
+        .overlay(alignment: .top) { FarlinkStatusBanner(text: actionError, onDismiss: { actionError = nil }) }
         .sheet(item: $creation, onDismiss: {
             if let next = nextCreation { nextCreation = nil; creation = next }
         }) { step in
@@ -541,8 +539,6 @@ private struct WorkspaceDashboard: View {
             if !device.online || state.connectionUnconfirmed {
                 Text(state.connectionUnconfirmed ? "连接状态无法确认 · 已显示本机记录" : "电脑离线 · 已显示本机记录")
                     .font(.footnote).foregroundStyle(.secondary)
-            } else if let error = state.error {
-                Text(error).font(.footnote).foregroundStyle(.secondary)
             }
             dashboardGroup("项目", expanded: projectsExpanded, toggle: { projectsExpanded.toggle() }) {
                 let grouped = Dictionary(grouping: state.visibleSessions(device: device.id).compactMap { session in
@@ -763,6 +759,7 @@ struct FarlinkStatusBanner: View {
     let text: String?
     var busy = false
     var hidden = false
+    var onDismiss: (() -> Void)? = nil
     @AppStorage("farlink.inAppBanners") private var enabled = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -780,7 +777,7 @@ struct FarlinkStatusBanner: View {
                     }
                     Text(visibleText).font(.subheadline.weight(.medium)).lineLimit(2)
                     Spacer(minLength: 4)
-                    Button { self.visibleText = nil } label: {
+                    Button { self.visibleText = nil; onDismiss?() } label: {
                         FarlinkCircledClose().frame(width: 44, height: 44)
                     }
                     .buttonStyle(.plain)
@@ -814,6 +811,10 @@ struct FarlinkStatusBanner: View {
             guard !Task.isCancelled else { return }
             visibleBusy = busy
             visibleText = text
+            guard !busy else { return }
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            visibleText = nil
+            onDismiss?()
         }
     }
 }
@@ -922,7 +923,7 @@ struct WorkspaceAppearance: View {
         .navigationTitle("外观")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { alternateName = UIApplication.shared.alternateIconName }
-        .alert("无法切换 App 图标", isPresented: $iconError) { Button("确定", role: .cancel) {} }
+        .overlay(alignment: .top) { FarlinkStatusBanner(text: iconError ? "无法切换 App 图标" : nil, onDismiss: { iconError = false }) }
     }
 
     private func changeIcon(_ icon: Icon) {
@@ -963,12 +964,12 @@ struct WorkspaceHistoryCache: View {
                         .disabled(deleting || (usage[kind] ?? 0) == 0)
                     }
                 }
-                if failed { Text("部分缓存未清理，请重试。").foregroundStyle(.secondary) }
             } footer: {
                 Text("这里只管理手机上的缓存。电脑上的聊天、草稿及待发送附件会保留。")
             }
         }
         .navigationTitle("聊天历史缓存")
+        .overlay(alignment: .top) { FarlinkStatusBanner(text: failed ? "部分缓存未清理，请重试。" : nil, onDismiss: { failed = false }) }
         .navigationBarTitleDisplayMode(.inline)
         .task { await refresh() }
         .confirmationDialog("清理缓存？", isPresented: Binding(get: { selected != nil }, set: { if !$0 { selected = nil } }),
@@ -1095,7 +1096,7 @@ struct WorkspaceImageCache: View {
         .confirmationDialog("删除所选图片缓存？", isPresented: $confirming, titleVisibility: .visible) {
             Button("删除缓存", role: .destructive) { Task { await deleteSelection() } }
         }
-        .alert("部分图片缓存未能删除", isPresented: $failed) { Button("确定", role: .cancel) {} }
+        .overlay(alignment: .top) { FarlinkStatusBanner(text: failed ? "部分图片缓存未能删除" : nil, onDismiss: { failed = false }) }
         .sheet(item: $preview) { entry in
             NavigationStack {
                 WorkspaceCacheImage(url: entry.url, maxPixels: 2_048)
@@ -1179,7 +1180,6 @@ struct WorkspaceDevicesPage: View {
     let state: WorkspaceState
     let flow: AuthFlow
     @State private var remove: WorkspaceDevice?
-    @State private var copied = false
     @State private var scanning = false
     @State private var ticket: String?
     @State private var approval: DesktopAuthorization?
@@ -1240,29 +1240,26 @@ struct WorkspaceDevicesPage: View {
                 }
                 .disabled(approving)
                 Button("生成手动配对码") {
-                    copied = false
                     Task { await state.makePairing(flow) }
                 }
                 .disabled(state.deviceBusy)
                 if let pairing = state.pairing {
                     Text(pairing.code).font(.footnote.monospaced()).textSelection(.enabled)
-                    Button(copied ? "已复制" : "复制配对码") {
+                    Button("复制配对码") {
                         UIPasteboard.general.setItems(
                             [["public.utf8-plain-text": pairing.code]],
                             options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(Double(pairing.expiresIn))]
                         )
-                        copied = true
+                        deviceMessage = "配对码已复制"
                     }
                     Text("在 Windows 的 Farlink 连接程序中输入。配对码只能使用一次。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
-                if let error = state.error { Text(error).font(.footnote).foregroundStyle(.secondary) }
-                if let deviceMessage { Text(deviceMessage).font(.footnote).foregroundStyle(.secondary) }
-                if approving { ProgressView() }
             }
         }
         .listSectionSpacing(.compact)
         .navigationTitle("设备")
+        .overlay(alignment: .top) { FarlinkStatusBanner(text: deviceMessage, onDismiss: { deviceMessage = nil }) }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
         .refreshable { await state.refresh(flow) }
@@ -1405,12 +1402,12 @@ struct WorkspaceDevicesPage: View {
                 Form {
                     Section {
                         TextField("六位验证码", text: $sharedCode).keyboardType(.numberPad).textContentType(.oneTimeCode)
-                        if let sharedCodeError { Text(sharedCodeError).foregroundStyle(.secondary) }
                     } footer: { Text("请输入所有者在 Farlink 上看到的验证码。五分钟内有效，最多可输错五次。") }
                     Button("验证设备") { Task { await verifySharedCode() } }
                         .disabled(approving || sharedCode.utf8.count != 6 || !sharedCode.utf8.allSatisfy { (48...57).contains($0) })
                 }
                 .navigationTitle("输入授权验证码")
+                .overlay(alignment: .top) { FarlinkStatusBanner(text: sharedCodeError, onDismiss: { sharedCodeError = nil }) }
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { awaitingMobileTicket = nil; enterSharedCode = false }
@@ -1722,6 +1719,7 @@ private struct WorkspaceFolderPicker: View {
             }
         }
         .navigationTitle(folder?.name ?? "此电脑")
+        .overlay(alignment: .top) { FarlinkStatusBanner(text: failed ? "无法读取文件夹，请重试。" : nil) }
         .navigationBarTitleDisplayMode(.inline)
         .task { await fetch() }
     }

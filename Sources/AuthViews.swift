@@ -114,13 +114,10 @@ struct WelcomeScreen: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .padding(.top, 4)
-                if let error = flow.error {
-                    Text(error).font(.footnote).foregroundStyle(.red)
-                        .multilineTextAlignment(.center)
-                }
             }
         }
         .frame(maxHeight: .infinity)
+        .overlay(alignment: .top) { FarlinkStatusBanner(text: flow.error) }
     }
 }
 
@@ -148,18 +145,13 @@ struct AuthScreen: View {
                 VStack(spacing: 15) { fields }
                     .padding(.top, fieldSpacing)
 
-                if let error = localError ?? flow.error {
-                    Text(error).font(.footnote).foregroundStyle(.red)
-                        .padding(.top, 14)
-                        .accessibilityAddTraits(.updatesFrequently)
-                } else if receivedResend {
-                    Text("验证码已重新发送。").font(.footnote).foregroundStyle(.secondary)
-                        .padding(.top, 14)
-                }
             }
             .padding(.horizontal, 20)
             .padding(.top, 25)
             .padding(.bottom, 28)
+        }
+        .overlay(alignment: .top) {
+            FarlinkStatusBanner(text: localError ?? flow.error ?? (receivedResend ? "验证码已重新发送。" : nil))
         }
         .scrollDismissesKeyboard(.interactively)
         .background(Color(.systemBackground))
@@ -434,7 +426,6 @@ struct AccountHome: View {
             Section {
                 Button("退出登录", role: .destructive) { Task { await flow.signOut() } }
                     .disabled(flow.busy)
-                if let error = flow.error { Text(error).foregroundStyle(.red) }
             }
         }
         .navigationTitle("账户")
@@ -449,9 +440,7 @@ struct AccountHome: View {
             .disabled(nameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             Button("取消", role: .cancel) {}
         }
-        .alert("无法更新账户", isPresented: Binding(get: { profileError != nil }, set: { if !$0 { profileError = nil } })) {
-            Button("确定", role: .cancel) {}
-        } message: { Text(profileError ?? "") }
+        .overlay(alignment: .top) { FarlinkStatusBanner(text: profileError ?? flow.error) }
         .task(id: photo) {
             guard let photo else { return }
             defer { if self.photo == photo { self.photo = nil } }

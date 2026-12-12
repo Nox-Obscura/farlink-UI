@@ -328,7 +328,6 @@ private struct ChatTurnActionSheet: View {
                  ? "撤销会反向应用本轮记录的文件改动。若文件与确认时不同，操作会停止。"
                  : "创建一条保留到此回复为止的新聊天。")
                 .foregroundStyle(.secondary)
-            if let message { Text(message).foregroundStyle(.secondary) }
             if inspecting || executing { ProgressView() }
             Spacer(minLength: 0)
             Button {
@@ -344,6 +343,7 @@ private struct ChatTurnActionSheet: View {
                 .disabled(executing)
         }
         .padding(24)
+        .overlay(alignment: .top) { FarlinkStatusBanner(text: message) }
         .presentationDetents([.height(340), .medium])
         .presentationDragIndicator(.visible)
         .interactiveDismissDisabled(executing)
@@ -1157,12 +1157,12 @@ private struct ChatWorkspaceBrowser: View {
                     }
                 }
                 if loading { ProgressView() }
-                if let error {
-                    Text(error).foregroundStyle(.secondary)
+                if error != nil {
                     Button("重试") { Task { await refresh(page?.path ?? "") } }
                 }
             }
             .navigationTitle("工作区")
+            .overlay(alignment: .top) { FarlinkStatusBanner(text: error) }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("完成") { dismiss() } }
@@ -1203,10 +1203,11 @@ private struct WorkspaceTextPreview: View {
             if let text {
                 Text(text.isEmpty ? "文件为空" : text).font(.system(.body, design: .monospaced))
                     .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding()
-            } else if let error { Text(error).foregroundStyle(.secondary).padding() }
+            } else if error != nil { Button("重试") { Task { do { text = try await load().text; error = nil } catch { self.error = error.localizedDescription } } } }
             else { ProgressView().padding() }
         }
         .navigationTitle(name)
+        .overlay(alignment: .top) { FarlinkStatusBanner(text: error) }
         .navigationBarTitleDisplayMode(.inline)
         .task {
             do { text = try await load().text }
@@ -1246,12 +1247,12 @@ private struct ChatWorkspaceGit: View {
                         Section("未暂存") { patch(status.working) }
                     }
                     if status.truncated { Text("变更较多，已显示部分结果。").foregroundStyle(.secondary) }
-                } else if let error {
-                    Text(error).foregroundStyle(.secondary)
+                } else if error != nil {
                     Button("重试") { Task { await refresh() } }
                 } else { ProgressView() }
             }
             .navigationTitle("Git")
+            .overlay(alignment: .top) { FarlinkStatusBanner(text: error) }
             .navigationBarTitleDisplayMode(.inline)
             .task { await refresh() }
             .refreshable { await refresh() }
@@ -1408,17 +1409,16 @@ private struct ChatGalleryPage: View {
             if let display = image ?? initial {
                 ChatGalleryZoom(image: display, label: reference.name, selected: selected,
                                 onZoom: zoomChanged, onTap: toggleControls)
-            } else if let failure {
+            } else if failure != nil {
                 ContentUnavailableView {
                     Label("无法打开图片", image: "OpenAIImageSquare")
-                } description: {
-                    Text(failure)
                 } actions: {
                     Button("重新加载") { self.failure = nil; retry += 1 }
                 }
             } else { ProgressView() }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay(alignment: .top) { FarlinkStatusBanner(text: selected ? failure : nil) }
         .task(id: selected ? retry : -1) {
             guard selected else { return }
             loaded(image ?? initial)
@@ -1714,7 +1714,7 @@ struct WorkspaceChat: View {
         .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width in
             viewportWidth = width
         }
-        .preference(key: ChatConnectionNotice.self, value: connectionError)
+        .preference(key: ChatConnectionNotice.self, value: chatNotice)
         .navigationTitle(session.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
@@ -1872,8 +1872,7 @@ struct WorkspaceChat: View {
             VStack(spacing: 4) {
                 if paging {
                     ProgressView().controlSize(.small).accessibilityLabel("正在读取更早消息")
-                } else if let pagingError {
-                    Text(pagingError)
+                } else if pagingError != nil {
                     Button("重试读取") { Task { await loadOlder() } }.buttonStyle(.plain)
                 } else if historyCursor != nil {
                     Button("加载更早消息") { Task { await loadOlder() } }.buttonStyle(.plain)
@@ -2357,11 +2356,9 @@ struct WorkspaceChat: View {
                     }
                     if let run, run.errorCode == "CODEX_USAGE_LIMIT",
                        !timeline.contains(where: { $0.kind == "quota" && $0.turnId == run.turnId }) { quotaNotice }
-                } else if let error {
+                } else if error != nil {
                     ContentUnavailableView {
                         Label("无法读取会话", image: "OpenAIInfoCircle")
-                    } description: {
-                        Text(error)
                     } actions: {
                         Button("重试") { Task { await load(restoreCatalog: true) } }
                     }
@@ -2435,15 +2432,6 @@ struct WorkspaceChat: View {
 
     private var composer: some View {
         VStack(alignment: .leading, spacing: 7) {
-            if let downloadingFile {
-                HStack(spacing: 7) { ProgressView().controlSize(.small); Text("正在下载 \(downloadingFile)").lineLimit(1) }
-                    .font(.footnote).foregroundStyle(.secondary)
-            } else if let error, messages != nil {
-                Text(error).font(.footnote).foregroundStyle(.secondary)
-            } else if messages != nil && loadingRevision == nil && !canSend && connectionError == nil &&
-                        timeline.last?.kind != "quota" && run?.errorCode != "CODEX_USAGE_LIMIT" {
-                Text("这段会话暂时只能读取。").font(.footnote).foregroundStyle(.secondary)
-            }
             if !pendingID.isEmpty && !submitting && error != nil {
                 Button("结束核对，保留草稿") { confirmingReset = true }
                     .font(.footnote)

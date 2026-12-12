@@ -21,53 +21,110 @@ struct WorkspaceTransferContent: View {
     let retry: () -> Void
     let discard: () -> Void
 
+    struct Entry: Identifiable {
+        let id: String
+        let device: String
+        let label: String
+        var file: WorkspaceTransferFile? = nil
+        var attachment = false
+    }
+    var history: [Entry] = []
+    private var entries: [Entry] {
+        history.isEmpty ? files.reversed().map { Entry(id: $0.id, device: "", label: $0.name, file: $0) } : history
+    }
+
     var body: some View {
         Group {
             if let device {
-                List {
-                    Section {
-                        Label(device.name, image: "OpenAIDesktop")
-                        Button("发送文件", action: chooseFile).disabled(!device.online || progress != nil)
-                        if let progress { ProgressView(value: progress).accessibilityLabel("传输进度") }
-                        if let notice { Text(notice).font(.footnote).foregroundStyle(.secondary) }
-                        if canRetry {
-                            Button("重试发送", action: retry).disabled(!device.online || progress != nil)
-                            Button("取消发送", role: .destructive, action: discard).disabled(!device.online || progress != nil)
-                        }
+                conversation(device)
+                    .navigationTitle(device.name)
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        Button("刷新", action: refresh).disabled(!device.online || loading || progress != nil)
                     }
-                    Section("发送文字") {
-                        TextField("输入要复制到电脑的文字", text: $text, axis: .vertical)
-                            .lineLimit(2...5)
-                        Button(sendingText ? "正在发送…" : "复制到 Windows 剪贴板", action: sendText)
-                            .disabled(!device.online || sendingText || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    }
-                    Section("从电脑接收") {
-                        if !device.online {
-                            Text("电脑暂未连接").foregroundStyle(.secondary)
-                        } else if files.isEmpty && loading {
-                            ProgressView().accessibilityLabel("正在读取文件")
-                        } else if files.isEmpty {
-                            Text("在 Windows 资源管理器中右键单击文件，选择「发送到 Farlink 手机」。").foregroundStyle(.secondary)
-                        } else {
-                            ForEach(files) { file in
-                                Button { download(file) } label: {
-                                    HStack {
-                                        Label(file.name, image: "OpenAIFile").lineLimit(1)
-                                        Spacer()
-                                        Text(ByteCountFormatter.string(fromByteCount: Int64(file.size), countStyle: .file))
-                                            .font(.footnote).foregroundStyle(.secondary)
-                                    }
-                                }.disabled(progress != nil)
-                            }
-                        }
-                    }
-                }
-                .navigationTitle("互传")
-                .toolbar {
-                    Button("刷新", action: refresh).disabled(!device.online || loading || progress != nil)
-                }
             } else {
                 WorkspaceEmptyPage(title: "互传", message: "连接电脑后开始互传", icon: "OpenAICompareArrows")
+            }
+        }
+
+    }
+
+    private func conversation(_ device: WorkspaceDevice) -> some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(spacing: 14) {
+                    ForEach(entries) { entry in
+                        if let file = entry.file {
+                            Button { download(file) } label: {
+                                HStack {
+                                    Image("OpenAIFile")
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(file.name).lineLimit(2).truncationMode(.middle)
+                                        Text(ByteCountFormatter.string(fromByteCount: Int64(file.size), countStyle: .file))
+                                            .font(.caption).foregroundStyle(.secondary)
+                                    }
+                                }
+                                .padding(14).background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 18))
+                            }
+                            .buttonStyle(.plain).disabled(progress != nil || !device.online)
+                            .padding(.trailing, 36).frame(maxWidth: .infinity, alignment: .leading)
+                        } else {
+                            HStack {
+                                if entry.attachment { Image("OpenAIFile") }
+                                Text(entry.label).textSelection(.enabled)
+                            }
+                            .padding(14).foregroundStyle(Color.accentColor)
+                            .background(Color.accentColor.opacity(0.14), in: RoundedRectangle(cornerRadius: 20))
+                            .padding(.leading, 36).frame(maxWidth: .infinity, alignment: .trailing)
+                        }
+                    }
+                    Color.clear.frame(height: 1).id("transfer-bottom")
+                }.padding(16)
+            }
+            .defaultScrollAnchor(.bottom)
+            .scrollDismissesKeyboard(.interactively)
+            .overlay {
+                if entries.isEmpty {
+                    if loading { ProgressView() }
+                    else {
+                        ContentUnavailableView {
+                            Label("互传", image: "OpenAICompareArrows")
+                        } description: {
+                            Text(device.online ? "发送文字到电脑剪贴板，或在电脑上右键选择文件发送到手机。" : "电脑离线")
+                        }
+                    }
+                }
+            }
+            .onChange(of: entries.last?.id) { _, _ in
+                if entries.last?.file == nil { proxy.scrollTo("transfer-bottom", anchor: .bottom) }
+            }
+            .safeAreaInset(edge: .bottom) {
+                VStack(spacing: 8) {
+                    if let progress { ProgressView(value: progress).accessibilityLabel("传输进度") }
+                    if canRetry && progress == nil {
+                        HStack {
+                            Button("重试发送", action: retry)
+                            Button("取消发送", role: .destructive, action: discard)
+                        }.disabled(!device.online)
+                    }
+                    HStack(alignment: .bottom, spacing: 6) {
+                        Button(action: chooseFile) {
+                            Image("OpenAIPlusComposer").resizable().scaledToFit().frame(width: 23, height: 23)
+                                .frame(width: 44, height: 44)
+                        }.accessibilityLabel("发送文件").disabled(progress != nil || canRetry)
+                        TextField("发送文字", text: $text, axis: .vertical).lineLimit(1...5).padding(.vertical, 11)
+                        Button(action: sendText) {
+                            Group {
+                                if sendingText { ProgressView().tint(.white) }
+                                else { Image("OpenAIArrowUp").resizable().scaledToFit().frame(width: 21, height: 21) }
+                            }.foregroundStyle(.white).frame(width: 36, height: 36)
+                                .background(Color.accentColor, in: Circle()).frame(width: 44, height: 44)
+                        }.accessibilityLabel("发送到剪贴板")
+                        .disabled(sendingText || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                    .buttonStyle(.plain).disabled(!device.online).padding(4)
+                    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 26))
+                }.padding(.horizontal, 16).padding(.bottom, 8)
             }
         }
     }

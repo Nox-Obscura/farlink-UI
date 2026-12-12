@@ -1,5 +1,5 @@
 {
-  "snapshot": "9c34c13042116d1483781eed5822200eb78305b7f80b4410fd6bf243e2ffd085",
+  "snapshot": "886f3bca81da820a5dafbf42179e044614619067160e85e8622a36ca6dfb333a",
   "files": {
     ".gitattributes": "705fd4d6451a31d36b3df7de96f83f30ac976c9b4a6d1e51671d8e2f33e2d0da",
     ".github/workflows/ui.yml": "387b56a997820e785ef3aaf30debbfaaa5da9889ae1af12fa56cf89f237318ed",
@@ -119,7 +119,7 @@
     "Notices/Lucide.txt": "b495047bd93a9b06913511076f504daba17d5bbeb3e0650f3bb53a4220329c57",
     "Notices/OpenAI-Apps-SDK-UI.txt": "f26a46776c890b0d7b45d042cb8a78fdca9c4742a5c7fd97f0f53767411b1cc6",
     "README.md": "cb254eddee125a2a8cc2e63fc4186fffd39cf150aada624c6d274c77b38c1381",
-    "Sources/AuthViews.swift": "95ef328278c69e8447c98b73263169a9d22967a1a62d683d35ca94d5c9e82bb3",
+    "Sources/AuthViews.swift": "a899a4a75ba1c921eb422066a3b1c5296263f6b4a0f49e9b41a857d4fc274d2d",
     "Sources/ChatComposerOptions.swift": "a0fad2b85106885152a4399250a6edc3df506c4851cfacffca74305b7e3f0b12",
     "Sources/ChatDictation.swift": "4d4ebac2885d0a8bfc6a8dde89fe2b3d249cc01c751139ed7a1806713f61912c",
     "Sources/ChatMarkdown.swift": "e78f74bb891ef8346205ed79bf05dec9d613531268ca01090daf8f59fa8df143",
@@ -128,9 +128,9 @@
     "Sources/PlatformAppearance.swift": "5d009763b535a2e546e7e322a50907a504211b8362e66c6810563b422c519f8b",
     "Sources/PreviewMocks.swift": "a38876983351e3d2e6d1acf947ac630348338fc4007eb36241fbeb8fb60d6f34",
     "Sources/WorkspaceCacheModels.swift": "53301bac91aceca95003d3274e421b15eec61b273d3a1a09432240f65300c3ae",
-    "Sources/WorkspaceChat.swift": "d3a7b6be9f384e10c4cd34d1ac2862cd734c3916086742a4297f320319fe400e",
-    "Sources/WorkspaceHome.swift": "45c0e5a789a467f92491da99f5548426180102c438da03b7191ecf8536b76963",
-    "Sources/WorkspaceTransfer.swift": "401189148910712b93a22216a54e1ada5162cfc913105372727555fc8b806fa7",
+    "Sources/WorkspaceChat.swift": "0a75286397bb6458fc1607f5c0014f7934c195fc559f568ffa95b8efea155c7e",
+    "Sources/WorkspaceHome.swift": "e3e2cb7fc1247bff3c329418f14f07d7e40629a793f46c55b3b992712ef93456",
+    "Sources/WorkspaceTransfer.swift": "a08971d474713d52d21ef40c4516cd9649203fabca669a9f7466488ff5e86f8c",
     "scripts/capture-chat.sh": "f483a3bba68074951ce28fe0f678ef51c244f7e59b5b89ca5cb6f5bf9eac28dc",
     "scripts/check-recording.swift": "a3f976841b123faefb722abf2355899ca45eea996cd29a810121285f2edd8983",
     "scripts/check-screenshot.swift": "ecb8f1ebf8afb04602245c28cbb83b3195bfe2aa9a2e43ab98c31c1f4ff5b12e"
