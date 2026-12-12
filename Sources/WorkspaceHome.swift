@@ -98,7 +98,7 @@ private struct WorkspaceSharedReviewPresenter: ViewModifier {
     var agents: [String: [String]] = [:]
     var device: WorkspaceDevice? { devices.first { $0.id == selected.map(WorkspaceDevice.computer) } }
 
-    func refresh(_ flow: AuthFlow, selecting id: String? = nil) async {
+    func refresh(_ flow: AuthFlow, selecting id: String? = nil, syncChat: String? = nil, foreground: Bool = false) async {
         if let id {
             selected = id
             applyCatalog([.init(id: "sample", title: id.hasSuffix("~claude") ? "设计说明" : "演示工作", draft: false,
@@ -244,9 +244,12 @@ struct WorkspaceHome: View {
             if !hasActivated || resumeSync {
                 foregroundSync = true
                 state.chatConnectionError = nil
-                await state.refresh(flow)
-                foregroundSync = false
+                let target = isPad ? chatDetail : codexPath.last
+                var focus: String?
+                if case let .session(device, entry)? = target, device == state.selected { focus = entry.id }
+                await state.refresh(flow, syncChat: focus, foreground: true)
                 guard !Task.isCancelled else { return }
+                foregroundSync = false
                 hasActivated = true
                 resumeSync = false
             }
@@ -696,12 +699,12 @@ private struct WorkspaceDashboard: View {
                 let grouped = Dictionary(grouping: state.visibleSessions(device: key).compactMap { session in
                     session.project.map { (session: session, project: $0) }
                 }, by: { $0.project.id })
-                ForEach(grouped.keys.sorted(), id: \.self) { key in
-                    if let entries = grouped[key], let project = entries.first?.project {
-                        dashboardGroup(project.name, expanded: expandedProjects.contains(key), isProject: true,
+                ForEach(grouped.keys.sorted(), id: \.self) { projectID in
+                    if let entries = grouped[projectID], let project = entries.first?.project {
+                        dashboardGroup(project.name, expanded: expandedProjects.contains(projectID), isProject: true,
                                        projectRunning: device.online && entries.contains { $0.session.activity == "running" },
                                        toggle: {
-                            if !expandedProjects.insert(key).inserted { expandedProjects.remove(key) }
+                            if !expandedProjects.insert(projectID).inserted { expandedProjects.remove(projectID) }
                         }) {
                             ForEach(entries, id: \.session.id) { row($0.session, device: key) }
                         }

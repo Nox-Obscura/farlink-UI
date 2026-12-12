@@ -109,6 +109,9 @@ private struct ChatOutgoingMessage: Codable, Identifiable {
     let previousUserID: String?
     var waiting: Bool
     var dispatched: Bool? = nil
+    var retryable: Bool? = nil
+    var queued: Bool? = nil
+    var parameters: [String: String]? = nil
     var canonicalID: String? = nil
     var acceptedTurnID: String? = nil
     var legacyJPEG: Data? = nil
@@ -1593,6 +1596,7 @@ struct WorkspaceChat: View {
     @State private var checkingRequest = false
     @State private var offerQueue = false
     @State private var canSend = false
+    @State private var confirmedReadOnly = false
     @State private var submitting = false
     @State private var stopping = false
     @State private var error: String?
@@ -1635,7 +1639,6 @@ struct WorkspaceChat: View {
     @State private var speech = AVSpeechSynthesizer()
     @State private var dictation = ChatDictation()
     @State private var restoredCache = false
-    @State private var refreshedAt: Date?
     @State private var loadingRevision: Int?
     #if CHAT_CAPTURE
     @State private var keyboardProbe: UIWindow?
@@ -1664,7 +1667,7 @@ struct WorkspaceChat: View {
     private var chatNotice: String? {
         if let downloadingFile { return "正在下载 \(downloadingFile)" }
         if let failure = error ?? pagingError ?? connectionError { return failure }
-        if messages != nil && loadingRevision == nil && !canSend && timeline.last?.kind != "quota" && run?.errorCode != "CODEX_USAGE_LIMIT" {
+        if messages != nil && loadingRevision == nil && confirmedReadOnly && timeline.last?.kind != "quota" && run?.errorCode != "CODEX_USAGE_LIMIT" {
             return "这段会话暂时只能读取。"
         }
         return nil
@@ -1931,7 +1934,7 @@ struct WorkspaceChat: View {
         messages = []
         canSend = name != "offline" && name != "quota-chat"
         draft = name == "plugins" ? "@" : name == "active-draft" ? "补充一个要求" : ""
-        pendingID = name == "delivery" ? "fixture-pending" : ""
+        pendingID = ["delivery", "delivery-retry"].contains(name) ? "fixture-pending" : ""
         outgoingMessages = []
         if name == "long-draft" {
             draft = String(repeating: "长草稿保留在输入框中，操作按钮沿底部排列。", count: 5)
@@ -2200,11 +2203,11 @@ struct WorkspaceChat: View {
                     .init(id: "format", title: "希望用哪种格式生成报告？", options: ["Markdown", "PDF"])
                 ] : [], state: "pending")]
         }
-        if name == "delivery" || name == "delivery-confirmed" {
+        if ["delivery", "delivery-confirmed", "delivery-retry"].contains(name) {
             let image = UIImage(named: "FarlinkMark")?.pngData()
             outgoingMessages = [.init(id: "fixture-pending", text: "请核对我刚附上的图片。",
                 attachments: [.init(id: "fixture-outgoing-photo", name: "预览.png", thumbnail: image)],
-                jpegPreview: nil, previousUserID: "user", waiting: name == "delivery")]
+                jpegPreview: nil, previousUserID: "user", waiting: name != "delivery-confirmed", retryable: name == "delivery-retry")]
         }
         if name == "question-answer",
            let answer = try? JSONEncoder().encode([["questionItemId": "fixture-answer",
@@ -2286,7 +2289,7 @@ struct WorkspaceChat: View {
             let unloaded = ChatImageReference(id: "fixture-unloaded", name: "加载中的演示图片")
             setGallery(.init(id: unloaded.id, images: [picture, unloaded]))
         case "long", "active", "activity-expanded", "activity-collapsed", "history-top", "history-loaded", "message-images": requestScroll(to: "chat-transcript-top", anchor: .top)
-        case "approval", "question", "question-answer", "delivery", "delivery-confirmed", "bubble-card": requestScroll(to: "chat-transcript-bottom", anchor: .bottom)
+        case "approval", "question", "question-answer", "delivery", "delivery-retry", "delivery-confirmed", "bubble-card": requestScroll(to: "chat-transcript-bottom", anchor: .bottom)
         default: break
         }
     }
@@ -2298,7 +2301,8 @@ struct WorkspaceChat: View {
             // LazyVStack estimates the offscreen height using visible rows. A
             // long bubble changing height can move the entire scroll range.
             VStack(alignment: .leading, spacing: 22) {
-                if let messages {
+                if messages != nil || !outgoingData.isEmpty && !outgoingMessages.isEmpty {
+                    let messages = self.messages ?? []
                     Color.clear.frame(height: 0).accessibilityHidden(true).id("chat-transcript-top")
                     historyHeader
                     if messages.isEmpty && timeline.isEmpty && outgoingMessages.isEmpty && !running {
@@ -2332,7 +2336,7 @@ struct WorkspaceChat: View {
                             }
                         }
                         .overlay(alignment: .topLeading) {
-                            if message.text.isEmpty && message.waiting { deliveryIndicator }
+                            if message.text.isEmpty && message.waiting { deliveryIndicator.offset(x: -38) }
                         }
                         .frame(maxWidth: .infinity, alignment: .trailing)
                         .id(message.id)
@@ -2475,7 +2479,7 @@ struct WorkspaceChat: View {
                     .frame(maxWidth: .infinity, minHeight: expanded ? 49 : 44,
                            alignment: expanded ? .topLeading : .leading)
                     .focused($composerFocused)
-                    .disabled(!canSend || submitting || !pendingID.isEmpty)
+                    .disabled(submitting || !pendingID.isEmpty)
                     .accessibilityLabel("输入消息")
                 HStack(spacing: 6) {
                     if expanded {
@@ -2589,7 +2593,7 @@ struct WorkspaceChat: View {
                      size: dictation.listening ? 26 : 36)
         }
         .buttonStyle(.plain)
-        .disabled(!canSend)
+        .disabled(confirmedReadOnly)
         .allowsHitTesting(pendingID.isEmpty && !submitting)
     }
 
@@ -2856,8 +2860,8 @@ struct WorkspaceChat: View {
                     .frame(width: 44, height: 44)
             }
             .buttonStyle(.plain)
-            .disabled(submitting || !pendingID.isEmpty || !canSend)
-            .opacity(submitting || !pendingID.isEmpty || !canSend ? 0.45 : 1)
+            .disabled(submitting || !pendingID.isEmpty || confirmedReadOnly)
+            .opacity(submitting || !pendingID.isEmpty || confirmedReadOnly ? 0.45 : 1)
             .accessibilityLabel("发送消息")
             .contextMenu {
                 if (running || externalRunning), hasDraft, pendingID.isEmpty {
@@ -2868,12 +2872,23 @@ struct WorkspaceChat: View {
     }
 
     private var deliveryIndicator: some View {
-        Button { Task { await checkDelivery() } } label: {
-            WorkspaceRunningIndicator()
+        let retry = !submitting && outgoingMessages.contains { $0.id == pendingID && $0.retryable == true }
+        return Button {
+            Task {
+                if retry { await retryDelivery() } else { await checkDelivery() }
+            }
+        } label: {
+            Group {
+                if retry {
+                    Image("OpenAIArrowRotateCw").renderingMode(.template).resizable()
+                        .scaledToFit().frame(width: 21, height: 21).foregroundStyle(.red)
+                } else { WorkspaceRunningIndicator() }
+            }
+            .frame(width: 40, height: 44).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(submitting || checkingDelivery)
-        .accessibilityLabel("核对发送")
+        .accessibilityLabel(retry ? "重试发送" : "核对发送")
     }
 
     private func userBubble(_ text: String, images: [ChatImageReference] = [], attachments: [ChatFileReference] = [],
@@ -2913,7 +2928,7 @@ struct WorkspaceChat: View {
                 .background(accent.opacity(colorScheme == .dark ? 0.42 : 0.14),
                             in: RoundedRectangle(cornerRadius: 22, style: .circular))
                 .overlay(alignment: .topLeading) {
-                    if waiting { deliveryIndicator.offset(x: -22, y: 15) }
+                    if waiting { deliveryIndicator.offset(x: -38, y: 2) }
                 }
             }
         }
@@ -3166,7 +3181,7 @@ struct WorkspaceChat: View {
                            waiting: outgoing?.waiting == true)
             }
             .overlay(alignment: .topLeading) {
-                if showStaged, (row.text ?? "").isEmpty, outgoing?.waiting == true { deliveryIndicator }
+                if showStaged, (row.text ?? "").isEmpty, outgoing?.waiting == true { deliveryIndicator.offset(x: -38) }
             }
         } else {
             let base = row.text ?? ""
@@ -3332,6 +3347,7 @@ struct WorkspaceChat: View {
         historyCursor = nil
     }
     private func refreshRequestStatus(_ id: String) async { pendingChatRequest = "" }
+    private func retryDelivery() async { await checkDelivery() }
     private func checkDelivery(reportFailure: Bool = true) async {
         if let index = outgoingMessages.firstIndex(where: { $0.id == pendingID }) {
             outgoingMessages[index].waiting = false
