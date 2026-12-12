@@ -13,7 +13,13 @@ import SwiftUI
                         .task {
                             try? await Task.sleep(for: .seconds(2))
                             narrow = true
-                            try? await Task.sleep(for: .seconds(3))
+                            let dir = URL.temporaryDirectory
+                            let signal = dir.appendingPathComponent("expand-window")
+                            try? await Task.sleep(for: .seconds(1))
+                            try? Data().write(to: dir.appendingPathComponent("narrow-window"))
+                            while !FileManager.default.fileExists(atPath: signal.path) && !Task.isCancelled {
+                                try? await Task.sleep(for: .milliseconds(100))
+                            }
                             narrow = false
                         }
                 } else {

@@ -160,13 +160,23 @@ if [[ "$state" == dark-home ]]; then
         else
             SIMCTL_CHILD_FARLINK_CHAT_CAPTURE="$fixture" simctl launch --terminate-running-process "$sim" "$bundle"
             if [[ "$state" == pad-resize ]]; then
-                sleep 3
+                dir="$(simctl get_app_container "$sim" "$bundle" data)/tmp"
+                for i in {1..30}; do
+                    if [[ -f "$dir/narrow-window" ]]; then break; fi
+                    sleep 1
+                done
+                test -f "$dir/narrow-window"
                 simctl io "$sim" screenshot "$out/pad-narrow.png"
-                sleep 4
+                touch "$dir/expand-window"
+                sleep 2
             elif [[ "$state" == pad-* ]]; then sleep 6; else sleep 2.8; fi
         fi
         for attempt in 1 2 3 4 5; do
             simctl io "$sim" screenshot "$file"
+            if [[ "$state" == pad-resize ]] && cmp -s "$file" "$out/pad-narrow.png"; then
+                echo "::error::Compact and restored screenshots are identical"
+                exit 1
+            fi
             if "$work/check-screenshot" "$file"; then
                 captured=true
                 break

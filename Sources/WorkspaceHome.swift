@@ -187,6 +187,7 @@ struct WorkspaceHome: View {
     var checkForUpdate: (@MainActor () async -> Void)? = nil
     @Environment(\.scenePhase) private var scenePhase
     @State private var state = WorkspaceState()
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var chatDetail: WorkspaceDestination?
     @State private var settingDetail: WorkspaceDestination?
     @State private var chatColumns: NavigationSplitViewVisibility = .all
@@ -212,6 +213,13 @@ struct WorkspaceHome: View {
 
     var body: some View {
         tabs
+        .onChange(of: sizeClass) { _, size in
+            guard isPad else { return }
+            if size == .compact {
+                chatColumn = chatDetail == nil ? .sidebar : .detail
+                settingColumn = settingDetail == nil ? .sidebar : .detail
+            }
+        }
         .onChange(of: state.selected) { _, key in
             if case let .session(device, _) = chatDetail, device != key {
                 chatDetail = nil
