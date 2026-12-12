@@ -159,7 +159,7 @@ if [[ "$state" == dark-home ]]; then
             fi
         else
             SIMCTL_CHILD_FARLINK_CHAT_CAPTURE="$fixture" simctl launch --terminate-running-process "$sim" "$bundle"
-            sleep 2.8
+            if [[ "$state" == pad-* ]]; then sleep 6; else sleep 2.8; fi
         fi
         for attempt in 1 2 3 4 5; do
             simctl io "$sim" screenshot "$file"

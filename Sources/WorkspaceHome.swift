@@ -246,8 +246,9 @@ struct WorkspaceHome: View {
             let fixture = ProcessInfo.processInfo.environment["FARLINK_CHAT_CAPTURE"]
             if let fixture, fixture.hasPrefix("pad-") {
                 if fixture.hasPrefix("pad-settings") {
-                    try? await Task.sleep(for: .milliseconds(350))
                     tab = .settings
+                    settingColumns = .all
+                    settingColumn = .sidebar
                     if fixture == "pad-settings-detail" { settingDetail = .appearance }
                 } else if fixture != "pad-empty", let first = state.sessions.first, let key = state.selected {
                     openSession(key, first)
@@ -260,9 +261,12 @@ struct WorkspaceHome: View {
                         if let next = state.sessions.first, let selected = state.selected { openSession(selected, next) }
                     }
                 }
-                if fixture == "pad-landscape" || fixture == "pad-switch" {
+                if fixture == "pad-landscape" {
+                    try? await Task.sleep(for: .milliseconds(600))
                     UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first?
-                        .requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight))
+                        .requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight)) { error in
+                            print("Geometry request failed", error.localizedDescription)
+                        }
                 }
                 return
             }

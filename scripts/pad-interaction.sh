@@ -45,15 +45,13 @@ final class Split: XCTestCase {
             item.name = name
             add(item)
         }
-        app.launchEnvironment["FARLINK_CHAT_CAPTURE"] = "pad-portrait"
-        XCUIDevice.shared.orientation = .portrait
+        app.launchEnvironment["FARLINK_CHAT_CAPTURE"] = "pad-keyboard"
         app.launch()
         capture("portrait")
         XCUIDevice.shared.orientation = .landscapeLeft
         capture("rotated")
-        let field = app.descendants(matching: .any).matching(identifier: "输入消息").firstMatch
+        let field = app.keyboards.firstMatch
         if field.waitForExistence(timeout: 4) {
-            field.tap()
             app.typeText("Farlink")
             capture("input")
         } else {
@@ -65,5 +63,5 @@ final class Split: XCTestCase {
 }
 SWIFT
 xcodegen generate
-trap 'if [[ -d Test.xcresult ]]; then xcrun xcresulttool export attachments --path Test.xcresult --output-path "$out/interaction"; fi' EXIT
-xcodebuild test -scheme Host -destination "platform=iOS Simulator,id=$id" -parallel-testing-enabled NO -resultBundlePath Test.xcresult -quiet
+trap 'if [[ -d Test.xcresult ]]; then xcrun xcresulttool get test-results summary --path Test.xcresult | head -100 > "$out/summary.txt"; xcrun xcresulttool export attachments --path Test.xcresult --output-path "$out/interaction"; fi' EXIT
+xcodebuild test -scheme Host -destination "platform=iOS Simulator,id=$id" -parallel-testing-enabled NO -resultBundlePath Test.xcresult -test-timeouts-enabled YES -default-test-execution-time-allowance 60
