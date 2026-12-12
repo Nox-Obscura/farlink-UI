@@ -1,11 +1,24 @@
 import SwiftUI
 @main struct FarlinkPreview: App {
+    @State private var narrow = false
     @State private var flow = AuthFlow()
     @AppStorage("farlink.accent") private var accent: FarlinkAccent = .teal
     var body: some Scene {
         WindowGroup {
             if ProcessInfo.processInfo.environment["FARLINK_CHAT_CAPTURE"] != nil {
-                captureRoot
+                if ProcessInfo.processInfo.environment["FARLINK_CHAT_CAPTURE"] == "pad-resize" {
+                    captureRoot
+                        .frame(width: narrow ? 460 : nil)
+                        .environment(\.horizontalSizeClass, narrow ? .compact : .regular)
+                        .task {
+                            try? await Task.sleep(for: .seconds(2))
+                            narrow = true
+                            try? await Task.sleep(for: .seconds(3))
+                            narrow = false
+                        }
+                } else {
+                    captureRoot
+                }
             } else if let account = flow.session?.account {
                 WorkspaceHome(account: account, flow: flow).environment(\.farlinkAccent, accent.color).tint(accent.color)
             } else {

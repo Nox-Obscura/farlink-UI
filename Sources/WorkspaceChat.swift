@@ -1739,6 +1739,7 @@ struct WorkspaceChat: View {
                         .foregroundStyle(.primary)
                 }
                 .tint(.primary)
+                .disabled(device.hasSuffix("~claude"))
                 .accessibilityLabel("打开工作区")
             }
         }
@@ -2482,7 +2483,7 @@ struct WorkspaceChat: View {
                         Button { showPanel(.effort) } label: {
                             let level = effort.isEmpty ? selectedModel?.defaultEffort : effort
                             HStack(spacing: 4) {
-                                Text(selectedModel?.composerName ?? (optionsError ? "模型加载失败" : "正在读取模型"))
+                                Text(device.hasSuffix("~claude") ? "Claude Code" : (selectedModel?.composerName ?? (optionsError ? "模型加载失败" : "正在读取模型")))
                                     .fontWeight(.medium)
                                 if selectedModel != nil, let level { Text(ChatComposerOptions.effortLabel(level)).foregroundStyle(.secondary) }
                             }
@@ -2492,7 +2493,7 @@ struct WorkspaceChat: View {
                             .frame(minHeight: 44)
                         }
                         .buttonStyle(.plain)
-                        .disabled(!pendingID.isEmpty || !canSend)
+                        .disabled(device.hasSuffix("~claude") || !pendingID.isEmpty || !canSend)
                         Spacer(minLength: 0)
                     }
                     if expanded || !hasDraft || activeTurnId != nil { microphoneButton }
@@ -2569,7 +2570,7 @@ struct WorkspaceChat: View {
                 .accessibilityLabel("添加")
         }
             .buttonStyle(.plain)
-            .disabled(!canSend)
+            .disabled(!canSend || device.hasSuffix("~claude"))
             .allowsHitTesting(pendingID.isEmpty && !submitting)
     }
 

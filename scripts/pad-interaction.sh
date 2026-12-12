@@ -67,13 +67,13 @@ final class Split: XCTestCase {
         if row.waitForExistence(timeout: 4) {
             row.tap()
             capture("selected")
-        }
+        } else { XCTFail("Missing sidebar chat") }
         let settings = app.descendants(matching: .any).matching(identifier: "设置").firstMatch
         if settings.waitForExistence(timeout: 4) {
             settings.tap()
             capture("settings-start")
             XCTAssertTrue(app.staticTexts["选择一项设置以查看详情"].exists)
-        }
+        } else { XCTFail("Missing settings tab") }
     }
 }
 SWIFT

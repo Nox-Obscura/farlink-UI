@@ -588,7 +588,9 @@ private struct WorkspaceDashboard: View {
             case .menu:
                 creationSheet("新建") {
                     creationRow("新建对话", icon: "OpenAIChat") { advance(to: .chat) }
-                    creationRow("新建项目", icon: "OpenAIFolder") { advance(to: .folders) }
+                    if state.selected?.hasSuffix("~claude") != true {
+                        creationRow("新建项目", icon: "OpenAIFolder") { advance(to: .folders) }
+                    }
                 }
             case .chat:
                 creationSheet("新建对话") {
@@ -808,7 +810,7 @@ private struct WorkspaceDashboard: View {
                 newTitle = session.title
                 renaming = session
             } label: { Label("重命名", image: "OpenAIEditPencil") }
-            .disabled(state.device?.online != true || state.connectionUnconfirmed || session.activity == "running")
+            .disabled(state.device?.online != true || state.connectionUnconfirmed || device.hasSuffix("~claude") || session.activity == "running")
             Button {
                 update(session, device: device) { $0.pinned.toggle() }
             } label: { Label(preference.pinned ? "取消置顶" : "置顶", image: preference.pinned ? "OpenAIPinFilled" : "OpenAIPin") }
@@ -820,7 +822,7 @@ private struct WorkspaceDashboard: View {
                 Button("复制 Desktop 链接") { UIPasteboard.general.string = "preview://chats/" + session.id }
             } label: { Label("复制", image: "OpenAICopy") }
             Button { archive = session } label: { Label("归档", image: "OpenAIArchive") }
-                .disabled(state.device?.online != true || state.connectionUnconfirmed || session.activity == "running")
+                .disabled(state.device?.online != true || state.connectionUnconfirmed || device.hasSuffix("~claude") || session.activity == "running")
             Button {
                 update(session, device: device) { $0.hidden = true }
             } label: { Label("从主页移除", image: "OpenAIEyeOff") }
