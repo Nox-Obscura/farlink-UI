@@ -614,9 +614,11 @@ private struct ChatDisclosure<Content: View>: View {
             if expanded {
                 content()
                     .padding(.bottom, icon == nil ? 14 : 6)
+                    .transition(reduceMotion ? .identity : .opacity)
             }
         }
         .clipped()
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.20), value: expanded)
         .onChange(of: initiallyExpanded) { _, _ in overrideExpanded = nil }
     }
 }
@@ -754,6 +756,8 @@ private struct ChatUserText: View {
                 .foregroundStyle(.secondary)
             }
         }
+        .clipped()
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.20), value: expanded)
         #if CHAT_CAPTURE
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("farlink.capture.toggle-long"))) { event in
             if text.hasPrefix("折叠验收："), let value = event.object as? Bool { setExpanded(value) }
@@ -2857,7 +2861,7 @@ struct WorkspaceChat: View {
                     .frame(width: 38, height: 38)
                     .foregroundStyle(.white)
                     .background(accent, in: Circle())
-                    .frame(width: 44, height: 44)
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(submitting || !pendingID.isEmpty || confirmedReadOnly)

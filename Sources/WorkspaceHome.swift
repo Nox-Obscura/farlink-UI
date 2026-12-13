@@ -361,6 +361,11 @@ struct WorkspaceHome: View {
         }
     }
 
+    private var selectedChatKey: [String] {
+        guard case let .session(device, entry) = chatDetail else { return [] }
+        return [device, entry.id]
+    }
+
     @ViewBuilder private var codexTab: some View {
         if isPad {
             NavigationSplitView(columnVisibility: $chatColumns, preferredCompactColumn: $chatColumn) {
@@ -369,13 +374,13 @@ struct WorkspaceHome: View {
                         openSession(device, entry)
                     } else { codexPath = path }
                 })) {
-                    destinations(WorkspaceDashboard(state: state, flow: flow, openSession: openSession))
+                    destinations(WorkspaceDashboard(state: state, flow: flow, selectedChatKey: selectedChatKey, openSession: openSession))
                 }
                 .navigationSplitViewColumnWidth(min: 255, ideal: 300, max: 365)
             } detail: {
                 NavigationStack {
                     if let chatDetail {
-                        destination(chatDetail).id(chatDetail)
+                        destination(chatDetail).id(selectedChatKey)
                     } else {
                         placeholder("OpenAIChat", "选择一个会话以开始")
                     }
@@ -398,6 +403,7 @@ struct WorkspaceHome: View {
                         settingColumn = .detail
                         settingColumns = .all
                     }))
+                    .listStyle(.insetGrouped)
                     .navigationSplitViewColumnWidth(min: 270, ideal: 320, max: 390)
             } detail: {
                 NavigationStack {
@@ -509,7 +515,10 @@ private struct WorkspaceDashboard: View {
     @State private var actionError: String?
     @State private var actionInProgress = false
 
-    init(state: WorkspaceState, flow: AuthFlow, openSession: @escaping (String, WorkspaceSession) -> Void) {
+    private let selectedChatKey: [String]
+
+    init(state: WorkspaceState, flow: AuthFlow, selectedChatKey: [String] = [], openSession: @escaping (String, WorkspaceSession) -> Void) {
+        self.selectedChatKey = selectedChatKey
         self.state = state
         self.flow = flow
         self.openSession = openSession
@@ -781,7 +790,16 @@ private struct WorkspaceDashboard: View {
     @ViewBuilder private func chatLink<Content: View>(_ session: WorkspaceSession, device: String,
                                                       @ViewBuilder label: () -> Content) -> some View {
         if UIDevice.current.userInterfaceIdiom == .pad {
-            Button { openSession(device, session) } label: { label() }
+            let selected = selectedChatKey == [device, session.id]
+            Button { openSession(device, session) } label: {
+                label().background {
+                    if selected {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(accent.opacity(0.12)).padding(.horizontal, -8)
+                    }
+                }
+            }
+            .accessibilityAddTraits(selected ? .isSelected : [])
         } else {
             NavigationLink(value: WorkspaceDestination.session(device: device, entry: session), label: label)
         }
@@ -882,7 +900,8 @@ struct WorkspaceSettings: View {
                 label().frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .listRowBackground(selection.wrappedValue == target ? Color.accentColor.opacity(0.12) : Color(uiColor: .secondarySystemGroupedBackground))
+            .listRowBackground(selection.wrappedValue == target ? Color.accentColor.opacity(0.12) : nil)
+            .accessibilityAddTraits(selection.wrappedValue == target ? .isSelected : [])
         } else {
             NavigationLink(value: target, label: label)
         }
