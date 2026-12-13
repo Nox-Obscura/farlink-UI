@@ -314,7 +314,17 @@ struct WorkspaceHome: View {
 
     @ViewBuilder
     private var tabs: some View {
-        if #available(iOS 18, *) {
+        if isPad {
+            switch tab {
+            case .codex: codexTab
+            case .settings: settingsTab
+            case .transfer: WorkspaceTransfer(state: state, flow: flow).safeAreaInset(edge: .bottom) { returnToChats }
+            case .files:
+                NavigationStack {
+                    WorkspaceEmptyPage(title: "文件", message: "文件尚未开放", icon: "OpenAIFile")
+                }.safeAreaInset(edge: .bottom) { returnToChats }
+            }
+        } else if #available(iOS 18, *) {
             TabView(selection: selectedTab) {
                 Tab("Codex", image: "OpenAICode", value: WorkspaceTab.codex) {
                     codexTab
@@ -361,6 +371,20 @@ struct WorkspaceHome: View {
         }
     }
 
+    private var returnToChats: some View {
+        Button {
+            chatColumn = .sidebar
+            chatColumns = .all
+            selectedTab.wrappedValue = .codex
+        } label: {
+            Label("聊天", image: "OpenAIChat").font(.headline)
+                .padding(.horizontal, 12).frame(minHeight: 40)
+        }
+        .buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 20).padding(.vertical, 8)
+    }
+
     private var selectedChatKey: [String] {
         guard case let .session(device, entry) = chatDetail else { return [] }
         return [device, entry.id]
@@ -374,7 +398,7 @@ struct WorkspaceHome: View {
                         openSession(device, entry)
                     } else { codexPath = path }
                 })) {
-                    destinations(WorkspaceDashboard(state: state, flow: flow, selectedChatKey: selectedChatKey, openSession: openSession))
+                    destinations(WorkspaceDashboard(state: state, flow: flow, selectedChatKey: selectedChatKey, padTab: selectedTab, openSession: openSession))
                 }
                 .navigationSplitViewColumnWidth(min: 255, ideal: 300, max: 365)
             } detail: {
@@ -404,6 +428,7 @@ struct WorkspaceHome: View {
                         settingColumns = .all
                     }))
                     .listStyle(.insetGrouped)
+                    .safeAreaInset(edge: .bottom) { returnToChats }
                     .navigationSplitViewColumnWidth(min: 270, ideal: 320, max: 390)
             } detail: {
                 NavigationStack {
@@ -516,9 +541,11 @@ private struct WorkspaceDashboard: View {
     @State private var actionInProgress = false
 
     private let selectedChatKey: [String]
+    private let padTab: Binding<WorkspaceTab>?
 
-    init(state: WorkspaceState, flow: AuthFlow, selectedChatKey: [String] = [], openSession: @escaping (String, WorkspaceSession) -> Void) {
+    init(state: WorkspaceState, flow: AuthFlow, selectedChatKey: [String] = [], padTab: Binding<WorkspaceTab>? = nil, openSession: @escaping (String, WorkspaceSession) -> Void) {
         self.selectedChatKey = selectedChatKey
+        self.padTab = padTab
         self.state = state
         self.flow = flow
         self.openSession = openSession
@@ -540,6 +567,15 @@ private struct WorkspaceDashboard: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
+                if let padTab {
+                    Button { padTab.wrappedValue = .transfer } label: {
+                        Label("互传", image: "OpenAICompareArrows").frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+                    }
+                    Button { padTab.wrappedValue = .files } label: {
+                        Label("文件", image: "OpenAIFile").frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+                    }
+                    Divider()
+                }
                 if let device = state.device, (device.online && !state.connectionUnconfirmed) || !state.sessions.isEmpty {
                     catalog(device)
                 } else if state.loading && state.sessions.isEmpty {
@@ -566,14 +602,38 @@ private struct WorkspaceDashboard: View {
             }
             .farlinkHideSharedBackground()
             ToolbarItemGroup(placement: .topBarTrailing) {
-                Button { creation = .menu } label: {
-                    Image("OpenAIHomePlus").resizable().scaledToFit().frame(width: 24, height: 24)
-                        .accessibilityLabel("新建")
+                if padTab == nil {
+                    Button { creation = .menu } label: {
+                        Image("OpenAIHomePlus").resizable().scaledToFit().frame(width: 24, height: 24)
+                            .accessibilityLabel("新建")
+                    }
+                    .disabled(state.connectionUnconfirmed || state.device?.online != true || creatingSession)
                 }
-                .disabled(state.connectionUnconfirmed || state.device?.online != true || creatingSession)
                 NavigationLink(value: WorkspaceDestination.search) {
                     Label("搜索", image: "OpenAISearch")
                 }
+            }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if let padTab {
+                HStack(spacing: 10) {
+                    Button { creation = .menu } label: {
+                        HStack(spacing: 6) {
+                            Image("OpenAIHomePlus").resizable().scaledToFit().frame(width: 21, height: 21)
+                            Text("聊天").font(.headline)
+                        }.padding(.horizontal, 15).frame(height: 46)
+                            .foregroundStyle(.white).background(accent, in: Capsule())
+                    }
+                    .accessibilityLabel("新建聊天")
+                    .disabled(state.connectionUnconfirmed || state.device?.online != true || creatingSession)
+                    Spacer(minLength: 0)
+                    Button { padTab.wrappedValue = .settings } label: {
+                        FarlinkAvatar(imageData: flow.profile?.avatar).frame(width: 40, height: 40)
+                            .padding(4).background(.regularMaterial, in: Circle())
+                    }.accessibilityLabel("设置")
+                }
+                .buttonStyle(.plain).padding(.horizontal, 20).padding(.vertical, 10)
+                .background(.bar)
             }
         }
         .refreshable { await state.refresh(flow) }
