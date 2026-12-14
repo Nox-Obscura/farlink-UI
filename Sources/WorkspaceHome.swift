@@ -13,15 +13,31 @@ struct WorkspaceDevice: Codable, Identifiable, Hashable, Sendable {
     var managed: Bool? = nil
     var managedOwner: Bool? = nil
 
+    static let providers = ["codex", "claude", "antigravity"]
+
+    static func provider(_ key: String) -> String {
+        providers.dropFirst().first { key.hasSuffix("~" + $0) } ?? "codex"
+    }
+
+    static func agentName(_ id: String) -> String {
+        switch id {
+        case "antigravity": "Antigravity"
+        case "claude": "Claude"
+        default: "Codex"
+        }
+    }
+
     static func computer(_ key: String) -> String {
-        key.hasSuffix("~claude") ? String(key.dropLast(7)) : key
+        let agent = provider(key)
+        return agent == "codex" ? key : String(key.dropLast(agent.count + 1))
     }
 
     static func rpc(_ name: String, on key: String) -> String {
-        key.hasSuffix("~claude") ? "claude." + name : name
+        let agent = provider(key)
+        return agent == "codex" ? name : agent + "." + name
     }
 
-    func key(_ agent: String) -> String { agent == "claude" ? id + "~claude" : id }
+    func key(_ agent: String) -> String { agent == "codex" ? id : id + "~" + agent }
 }
 
 struct WorkspaceSession: Codable, Identifiable, Hashable, Sendable {
@@ -38,6 +54,11 @@ struct WorkspaceSession: Codable, Identifiable, Hashable, Sendable {
     let project: Project?
     var updatedAt: Int64? = nil
     var activity: String? = nil
+
+    var activityTime: Int64 {
+        let t = updatedAt ?? 0
+        return (1_000_000_000..<100_000_000_000).contains(t) ? t * 1000 : t
+    }
 }
 
 struct WorkspacePairing: Decodable, Sendable {
@@ -67,7 +88,201 @@ private struct WorkspaceMobileGrant: Decodable, Identifiable, Sendable {
     let model: String?
     let lastActive: Double?
 
-    var displayName: String { name == "iPhone" || name == "iPad" ? model ?? name : name }
+    static let hardware: [String: String] = [
+        "iPad1,1": "iPad (第 1 代)",
+        "iPad11,1": "iPad mini (第 5 代) Wi-Fi",
+        "iPad11,2": "iPad mini (第 5 代) Wi-Fi + 蜂窝网络",
+        "iPad11,3": "iPad Air (第 3 代) Wi-Fi",
+        "iPad11,4": "iPad Air (第 3 代) Wi-Fi + 蜂窝网络",
+        "iPad11,6": "iPad (第 8 代) Wi-Fi",
+        "iPad11,7": "iPad (第 8 代) Wi-Fi + 蜂窝网络",
+        "iPad12,1": "iPad (第 9 代) Wi-Fi",
+        "iPad12,2": "iPad (第 9 代) Wi-Fi + 蜂窝网络",
+        "iPad13,1": "iPad Air (第 4 代) Wi-Fi",
+        "iPad13,10": "iPad Pro 12.9 英寸 (M1) Wi-Fi + 蜂窝网络",
+        "iPad13,11": "iPad Pro 12.9 英寸 (M1) Wi-Fi + 蜂窝网络",
+        "iPad13,16": "iPad Air (第 5 代) Wi-Fi",
+        "iPad13,17": "iPad Air (第 5 代) Wi-Fi + 蜂窝网络",
+        "iPad13,18": "iPad (第 10 代) Wi-Fi",
+        "iPad13,19": "iPad (第 10 代) Wi-Fi + 蜂窝网络",
+        "iPad13,2": "iPad Air (第 4 代) Wi-Fi + 蜂窝网络",
+        "iPad13,4": "iPad Pro 11 英寸 (M1) Wi-Fi",
+        "iPad13,5": "iPad Pro 11 英寸 (M1) Wi-Fi + 蜂窝网络",
+        "iPad13,6": "iPad Pro 11 英寸 (M1) Wi-Fi",
+        "iPad13,7": "iPad Pro 11 英寸 (M1) Wi-Fi + 蜂窝网络",
+        "iPad13,8": "iPad Pro 12.9 英寸 (M1) Wi-Fi",
+        "iPad13,9": "iPad Pro 12.9 英寸 (M1) Wi-Fi",
+        "iPad14,1": "iPad mini (第 6 代) Wi-Fi",
+        "iPad14,10": "iPad Air 13 英寸 (M2) Wi-Fi",
+        "iPad14,11": "iPad Air 13 英寸 (M2) Wi-Fi + 蜂窝网络",
+        "iPad14,2": "iPad mini (第 6 代) Wi-Fi + 蜂窝网络",
+        "iPad14,3": "iPad Pro 11 英寸 (M2) Wi-Fi",
+        "iPad14,4": "iPad Pro 11 英寸 (M2) Wi-Fi + 蜂窝网络",
+        "iPad14,5": "iPad Pro 12.9 英寸 (M2) Wi-Fi",
+        "iPad14,6": "iPad Pro 12.9 英寸 (M2) Wi-Fi + 蜂窝网络",
+        "iPad14,8": "iPad Air 11 英寸 (M2) Wi-Fi",
+        "iPad14,9": "iPad Air 11 英寸 (M2) Wi-Fi + 蜂窝网络",
+        "iPad15,3": "iPad Air 11 英寸 (M3) Wi-Fi",
+        "iPad15,4": "iPad Air 11 英寸 (M3) Wi-Fi + 蜂窝网络",
+        "iPad15,5": "iPad Air 13 英寸 (M3) Wi-Fi",
+        "iPad15,6": "iPad Air 13 英寸 (M3) Wi-Fi + 蜂窝网络",
+        "iPad15,7": "iPad (A16) Wi-Fi",
+        "iPad15,8": "iPad (A16) Wi-Fi + 蜂窝网络",
+        "iPad16,1": "iPad mini (A17 Pro) Wi-Fi",
+        "iPad16,10": "iPad Air 13 英寸 (M4) Wi-Fi",
+        "iPad16,11": "iPad Air 13 英寸 (M4) Wi-Fi + 蜂窝网络",
+        "iPad16,2": "iPad mini (A17 Pro) Wi-Fi + 蜂窝网络",
+        "iPad16,3": "iPad Pro 11 英寸 (M4) Wi-Fi",
+        "iPad16,4": "iPad Pro 11 英寸 (M4) Wi-Fi + 蜂窝网络",
+        "iPad16,5": "iPad Pro 13 英寸 (M4) Wi-Fi",
+        "iPad16,6": "iPad Pro 13 英寸 (M4) Wi-Fi + 蜂窝网络",
+        "iPad16,8": "iPad Air 11 英寸 (M4) Wi-Fi",
+        "iPad16,9": "iPad Air 11 英寸 (M4) Wi-Fi + 蜂窝网络",
+        "iPad17,1": "iPad Pro 11 英寸 (M5) Wi-Fi",
+        "iPad17,2": "iPad Pro 11 英寸 (M5) Wi-Fi + 蜂窝网络",
+        "iPad17,3": "iPad Pro 13 英寸 (M5) Wi-Fi",
+        "iPad17,4": "iPad Pro 13 英寸 (M5) Wi-Fi + 蜂窝网络",
+        "iPad19,1": "iPad mini (A20 Pro) Wi-Fi",
+        "iPad19,2": "iPad mini (A20 Pro) Wi-Fi + 蜂窝网络",
+        "iPad2,1": "iPad (第 2 代) Wi-Fi",
+        "iPad2,2": "iPad (第 2 代) Wi-Fi + 蜂窝网络",
+        "iPad2,3": "iPad (第 2 代) Wi-Fi + 蜂窝网络",
+        "iPad2,4": "iPad (第 2 代) Wi-Fi",
+        "iPad2,5": "iPad mini Wi-Fi",
+        "iPad2,6": "iPad mini Wi-Fi + 蜂窝网络",
+        "iPad2,7": "iPad mini Wi-Fi + 蜂窝网络",
+        "iPad3,1": "iPad (第 3 代) Wi-Fi",
+        "iPad3,2": "iPad (第 3 代) Wi-Fi + 蜂窝网络",
+        "iPad3,3": "iPad (第 3 代) Wi-Fi + 蜂窝网络",
+        "iPad3,4": "iPad (第 4 代) Wi-Fi",
+        "iPad3,5": "iPad (第 4 代) Wi-Fi + 蜂窝网络",
+        "iPad3,6": "iPad (第 4 代) Wi-Fi + 蜂窝网络",
+        "iPad4,1": "iPad Air Wi-Fi",
+        "iPad4,2": "iPad Air Wi-Fi + 蜂窝网络",
+        "iPad4,3": "iPad Air Wi-Fi + 蜂窝网络",
+        "iPad4,4": "iPad mini (第 2 代) Wi-Fi",
+        "iPad4,5": "iPad mini (第 2 代) Wi-Fi + 蜂窝网络",
+        "iPad4,6": "iPad mini (第 2 代) Wi-Fi + 蜂窝网络",
+        "iPad4,7": "iPad mini (第 3 代) Wi-Fi",
+        "iPad4,8": "iPad mini (第 3 代) Wi-Fi + 蜂窝网络",
+        "iPad4,9": "iPad mini (第 3 代) Wi-Fi + 蜂窝网络",
+        "iPad5,1": "iPad mini (第 4 代) Wi-Fi",
+        "iPad5,2": "iPad mini (第 4 代) Wi-Fi + 蜂窝网络",
+        "iPad5,3": "iPad Air (第 2 代) Wi-Fi",
+        "iPad5,4": "iPad Air (第 2 代) Wi-Fi + 蜂窝网络",
+        "iPad6,11": "iPad (第 5 代) Wi-Fi",
+        "iPad6,12": "iPad (第 5 代) Wi-Fi + 蜂窝网络",
+        "iPad6,3": "iPad Pro 9.7 英寸 (2016) Wi-Fi",
+        "iPad6,4": "iPad Pro 9.7 英寸 (2016) Wi-Fi + 蜂窝网络",
+        "iPad6,7": "iPad Pro 12.9 英寸 (2015) Wi-Fi",
+        "iPad6,8": "iPad Pro 12.9 英寸 (2015) Wi-Fi + 蜂窝网络",
+        "iPad7,1": "iPad Pro 12.9 英寸 (2017) Wi-Fi",
+        "iPad7,11": "iPad (第 7 代) Wi-Fi",
+        "iPad7,12": "iPad (第 7 代) Wi-Fi + 蜂窝网络",
+        "iPad7,2": "iPad Pro 12.9 英寸 (2017) Wi-Fi + 蜂窝网络",
+        "iPad7,3": "iPad Pro 10.5 英寸 (2017) Wi-Fi",
+        "iPad7,4": "iPad Pro 10.5 英寸 (2017) Wi-Fi + 蜂窝网络",
+        "iPad7,5": "iPad (第 6 代) Wi-Fi",
+        "iPad7,6": "iPad (第 6 代) Wi-Fi + 蜂窝网络",
+        "iPad8,1": "iPad Pro 11 英寸 (2018) Wi-Fi",
+        "iPad8,10": "iPad Pro 11 英寸 (2020) Wi-Fi + 蜂窝网络",
+        "iPad8,11": "iPad Pro 12.9 英寸 (2020) Wi-Fi",
+        "iPad8,12": "iPad Pro 12.9 英寸 (2020) Wi-Fi + 蜂窝网络",
+        "iPad8,2": "iPad Pro 11 英寸 (2018) Wi-Fi",
+        "iPad8,3": "iPad Pro 11 英寸 (2018) Wi-Fi + 蜂窝网络",
+        "iPad8,4": "iPad Pro 11 英寸 (2018) Wi-Fi + 蜂窝网络",
+        "iPad8,5": "iPad Pro 12.9 英寸 (2018) Wi-Fi",
+        "iPad8,6": "iPad Pro 12.9 英寸 (2018) Wi-Fi",
+        "iPad8,7": "iPad Pro 12.9 英寸 (2018) Wi-Fi + 蜂窝网络",
+        "iPad8,8": "iPad Pro 12.9 英寸 (2018) Wi-Fi + 蜂窝网络",
+        "iPad8,9": "iPad Pro 11 英寸 (2020) Wi-Fi",
+        "iPhone1,1": "iPhone 2G",
+        "iPhone1,2": "iPhone 3G",
+        "iPhone10,1": "iPhone 8",
+        "iPhone10,2": "iPhone 8 Plus",
+        "iPhone10,3": "iPhone X",
+        "iPhone10,4": "iPhone 8",
+        "iPhone10,5": "iPhone 8 Plus",
+        "iPhone10,6": "iPhone X",
+        "iPhone11,2": "iPhone XS",
+        "iPhone11,4": "iPhone XS Max",
+        "iPhone11,6": "iPhone XS Max",
+        "iPhone11,8": "iPhone XR",
+        "iPhone12,1": "iPhone 11",
+        "iPhone12,3": "iPhone 11 Pro",
+        "iPhone12,5": "iPhone 11 Pro Max",
+        "iPhone12,8": "iPhone SE (2nd generation)",
+        "iPhone13,1": "iPhone 12 mini",
+        "iPhone13,2": "iPhone 12",
+        "iPhone13,3": "iPhone 12 Pro",
+        "iPhone13,4": "iPhone 12 Pro Max",
+        "iPhone14,2": "iPhone 13 Pro",
+        "iPhone14,3": "iPhone 13 Pro Max",
+        "iPhone14,4": "iPhone 13 mini",
+        "iPhone14,5": "iPhone 13",
+        "iPhone14,6": "iPhone SE (3rd generation)",
+        "iPhone14,7": "iPhone 14",
+        "iPhone14,8": "iPhone 14 Plus",
+        "iPhone15,2": "iPhone 14 Pro",
+        "iPhone15,3": "iPhone 14 Pro Max",
+        "iPhone15,4": "iPhone 15",
+        "iPhone15,5": "iPhone 15 Plus",
+        "iPhone16,1": "iPhone 15 Pro",
+        "iPhone16,2": "iPhone 15 Pro Max",
+        "iPhone17,1": "iPhone 16 Pro",
+        "iPhone17,2": "iPhone 16 Pro Max",
+        "iPhone17,3": "iPhone 16",
+        "iPhone17,4": "iPhone 16 Plus",
+        "iPhone17,5": "iPhone 16e",
+        "iPhone18,1": "iPhone 17 Pro",
+        "iPhone18,2": "iPhone 17 Pro Max",
+        "iPhone18,3": "iPhone 17",
+        "iPhone18,4": "iPhone Air",
+        "iPhone18,5": "iPhone 17e",
+        "iPhone19,2": "iPhone 18 Pro",
+        "iPhone19,3": "iPhone 18 Pro Max",
+        "iPhone19,4": "iPhone Duo",
+        "iPhone19,7": "iPhone 18 Pro Max",
+        "iPhone2,1": "iPhone 3GS",
+        "iPhone3,1": "iPhone 4",
+        "iPhone3,2": "iPhone 4",
+        "iPhone3,3": "iPhone 4",
+        "iPhone4,1": "iPhone 4s",
+        "iPhone5,1": "iPhone 5",
+        "iPhone5,2": "iPhone 5",
+        "iPhone5,3": "iPhone 5c",
+        "iPhone5,4": "iPhone 5c",
+        "iPhone6,1": "iPhone 5s",
+        "iPhone6,2": "iPhone 5s",
+        "iPhone7,1": "iPhone 6+",
+        "iPhone7,2": "iPhone 6",
+        "iPhone8,1": "iPhone 6s",
+        "iPhone8,2": "iPhone 6s+",
+        "iPhone8,4": "iPhone SE",
+        "iPhone9,1": "iPhone 7",
+        "iPhone9,2": "iPhone 7 Plus",
+        "iPhone9,3": "iPhone 7",
+        "iPhone9,4": "iPhone 7 Plus",
+    ]
+
+    static func hardwareName(_ value: String?) -> String? {
+        guard let value else { return nil }
+        for family in ["iPad", "iPhone"] {
+            if value.hasPrefix(family + " (" + family), value.hasSuffix(")") {
+                return hardware[String(value.dropFirst(family.count + 2).dropLast())]
+            }
+            if value.hasPrefix(family + " ") {
+                return hardware[family + String(value.dropFirst(family.count + 1))]
+            }
+        }
+        return hardware[value]
+    }
+
+    var displayModel: String? { Self.hardwareName(model) ?? model }
+    var displayName: String {
+        if let tablet = Self.hardwareName(name) { return tablet }
+        return name == "iPhone" || name == "iPad" ? displayModel ?? name : name
+    }
 }
 
 private struct WorkspaceMobileRoster: Decodable, Sendable {
@@ -101,7 +316,7 @@ private struct WorkspaceSharedReviewPresenter: ViewModifier {
     func refresh(_ flow: AuthFlow, selecting id: String? = nil, syncChat: String? = nil, foreground: Bool = false) async {
         if let id {
             selected = id
-            applyCatalog([.init(id: "sample", title: id.hasSuffix("~claude") ? "设计说明" : "演示工作", draft: false,
+            applyCatalog([.init(id: "sample", title: id.hasSuffix("~antigravity") ? "模型接入测试" : id.hasSuffix("~claude") ? "设计说明" : "演示工作", draft: false,
                 archived: false, project: .init(id: "sample-project", name: "样例项目", assigned: true))], device: id)
         }
         guard devices.isEmpty, selected == nil else { return }
@@ -111,7 +326,7 @@ private struct WorkspaceSharedReviewPresenter: ViewModifier {
         if ProcessInfo.processInfo.environment["FARLINK_CHAT_CAPTURE"]?.hasPrefix("pad-") == true {
             devices.append(.init(id: "demo-notebook", name: "Notebook", online: true, expires: 1_900_000_000_000,
                                  platform: "Windows", authorizedVia: "iPad"))
-            agents = ["demo-studio": ["codex","claude"], "demo-notebook": ["codex","claude"]]
+            agents = ["demo-studio": ["codex","claude"], "demo-notebook": ["codex","claude","antigravity"]]
         }
         connectionUnconfirmed = false
         applyCatalog([.init(id: "demo-chat", title: "演示工作", draft: false, archived: false,
@@ -166,8 +381,9 @@ private struct WorkspaceSharedReviewPresenter: ViewModifier {
                 chatPreferences[key, default: HomeChatPreference()].unread = true
             }
         }
-        catalogs[device] = entries
-        if selected == device { sessions = entries }
+        let ordered = entries.sorted { $0.activityTime > $1.activityTime }
+        catalogs[device] = ordered
+        if selected == device { sessions = ordered }
     }
 
     func visibleSessions(device: String) -> [WorkspaceSession] {
@@ -176,7 +392,7 @@ private struct WorkspaceSharedReviewPresenter: ViewModifier {
                 let first = preference(for: a.element, device: device).pinned
                 let second = preference(for: b.element, device: device).pinned
                 if first != second { return first }
-                let left = a.element.updatedAt ?? 0, right = b.element.updatedAt ?? 0
+                let left = a.element.activityTime, right = b.element.activityTime
                 return left == right ? a.offset < b.offset : left > right
             }.map(\.element)
     }
@@ -265,11 +481,11 @@ struct WorkspaceHome: View {
                 } else if fixture != "pad-empty", let first = state.sessions.first, let key = state.selected {
                     openSession(key, first)
                     if fixture == "pad-sidebar" { chatColumns = .detailOnly }
-                    if fixture == "pad-switch" {
+                    if fixture == "pad-switch" || fixture == "pad-antigravity" {
                         try? await Task.sleep(for: .milliseconds(350))
                         chatColumns = .detailOnly
                         try? await Task.sleep(for: .milliseconds(350))
-                        await state.refresh(flow, selecting: "demo-notebook~claude")
+                        await state.refresh(flow, selecting: fixture == "pad-antigravity" ? "demo-notebook~antigravity" : "demo-notebook~claude")
                         if let next = state.sessions.first, let selected = state.selected { openSession(selected, next) }
                     }
                 }
@@ -576,7 +792,7 @@ private struct WorkspaceDashboard: View {
                     }
                     Divider()
                 }
-                if let device = state.device, (device.online && !state.connectionUnconfirmed) || !state.sessions.isEmpty {
+                if let device = state.device, state.devices.count > 1 || (device.online && !state.connectionUnconfirmed) || !state.sessions.isEmpty {
                     catalog(device)
                 } else if state.loading && state.sessions.isEmpty {
                     ProgressView().frame(maxWidth: .infinity).padding(.top, 56)
@@ -636,7 +852,7 @@ private struct WorkspaceDashboard: View {
                 .background(.bar)
             }
         }
-        .refreshable { await state.refresh(flow) }
+        .refreshable { await state.refresh(flow, rediscoverAgents: true) }
         #if CHAT_CAPTURE
         .task {
             switch ProcessInfo.processInfo.environment["FARLINK_CHAT_CAPTURE"] {
@@ -668,7 +884,7 @@ private struct WorkspaceDashboard: View {
             case .menu:
                 creationSheet("新建") {
                     creationRow("新建对话", icon: "OpenAIChat") { advance(to: .chat) }
-                    if state.selected?.hasSuffix("~claude") != true {
+                    if WorkspaceDevice.provider(state.selected ?? "") == "codex" {
                         creationRow("新建项目", icon: "OpenAIFolder") { advance(to: .folders) }
                     }
                 }
@@ -735,15 +951,15 @@ private struct WorkspaceDashboard: View {
     private func catalog(_ device: WorkspaceDevice) -> some View {
         let key = state.selected ?? device.id
         let multi = state.devices.count > 1
-        let label = device.name + ((state.agents[device.id]?.count ?? 1) > 1 || key.hasSuffix("~claude")
-            ? (key.hasSuffix("~claude") ? " · Claude Code" : " · OpenAI Codex") : "")
+        let label = environmentTitle(device) + ((state.agents[device.id]?.count ?? 1) > 1 || WorkspaceDevice.provider(key) != "codex"
+            ? (" · " + WorkspaceDevice.agentName(WorkspaceDevice.provider(key))) : "")
         return VStack(alignment: .leading, spacing: 12) {
             if multi || (state.agents[device.id]?.count ?? 1) > 1 {
                 Menu {
                     ForEach(state.devices) { pc in
                         let options = state.agents[pc.id] ?? ["codex"]
                         if multi && options.count > 1 {
-                            Section(pc.name) {
+                            Section(environmentTitle(pc)) {
                                 ForEach(options, id: \.self) { agent in
                                     environmentButton(pc, agent, key, false)
                                 }
@@ -761,14 +977,19 @@ private struct WorkspaceDashboard: View {
                 Label(label, image: "OpenAIDesktop").font(.subheadline).foregroundStyle(.tint)
             }
             if !device.online || state.connectionUnconfirmed {
-                Text(state.connectionUnconfirmed ? "连接状态无法确认 · 已显示本机记录" : "电脑离线 · 已显示本机记录")
+                Text((state.connectionUnconfirmed ? "连接状态无法确认" : "电脑离线") + (state.sessions.isEmpty ? "" : " · 已显示本机记录"))
                     .font(.footnote).foregroundStyle(.secondary)
             }
             dashboardGroup("项目", expanded: projectsExpanded, toggle: { projectsExpanded.toggle() }) {
                 let grouped = Dictionary(grouping: state.visibleSessions(device: key).compactMap { session in
                     session.project.map { (session: session, project: $0) }
                 }, by: { $0.project.id })
-                ForEach(grouped.keys.sorted(), id: \.self) { projectID in
+                let latest = grouped.mapValues { items in items.map { $0.session.activityTime }.max() ?? 0 }
+                let projectOrder = grouped.keys.sorted { a, b in
+                    let lhs = latest[a] ?? 0, rhs = latest[b] ?? 0
+                    return lhs == rhs ? a < b : lhs > rhs
+                }
+                ForEach(projectOrder, id: \.self) { projectID in
                     if let entries = grouped[projectID], let project = entries.first?.project {
                         dashboardGroup(project.name, expanded: expandedProjects.contains(projectID), isProject: true,
                                        projectRunning: device.online && entries.contains { $0.session.activity == "running" },
@@ -792,12 +1013,12 @@ private struct WorkspaceDashboard: View {
 
     private func dashboardGroup<Content: View>(_ title: String, expanded: Bool, isProject: Bool = false,
                                                 projectRunning: Bool = false,
-                                                toggle: @escaping () -> Void, @ViewBuilder content: () -> Content) -> some View {
+                                                toggle: @escaping () -> Void, @ViewBuilder content: @escaping () -> Content) -> some View {
         let folderWidth: CGFloat = 22
         let labelSpacing: CGFloat = 10
-        return VStack(alignment: .leading, spacing: 8) {
+        return VStack(alignment: .leading, spacing: 0) {
             Button {
-                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) { toggle() }
+                toggle()
             } label: {
                 HStack(spacing: labelSpacing) {
                     if isProject {
@@ -816,6 +1037,7 @@ private struct WorkspaceDashboard: View {
                         } else {
                             Image("OpenAIChevronRight").resizable().scaledToFit().frame(width: 17, height: 17)
                                 .rotationEffect(.degrees(expanded ? 90 : 0))
+                                .animation(reduceMotion ? nil : .smooth(duration: 0.24), value: expanded)
                                 .shadow(color: .primary.opacity(0.44), radius: 0.4)
                         }
                     }
@@ -825,10 +1047,10 @@ private struct WorkspaceDashboard: View {
             }
             .buttonStyle(.plain)
             .accessibilityValue(expanded ? "已展开" : "已折叠")
-            if expanded {
+            ChatReveal(expanded: expanded) { _ in
                 VStack(alignment: .leading, spacing: 4, content: content)
                     .padding(.leading, isProject ? folderWidth + labelSpacing : 0)
-                    .transition(.opacity)
+                    .padding(.top, 8)
             }
         }
     }
@@ -837,8 +1059,14 @@ private struct WorkspaceDashboard: View {
         content().frame(width: 18, height: 18, alignment: .center)
     }
 
+    private func environmentTitle(_ pc: WorkspaceDevice) -> String {
+        let duplicates = state.devices.filter { $0.name.caseInsensitiveCompare(pc.name) == .orderedSame }
+        guard duplicates.count > 1 else { return pc.name }
+        return pc.name + (pc.online ? " · 在线" : " · 离线") + " · " + String(pc.id.suffix(4))
+    }
+
     private func environmentButton(_ pc: WorkspaceDevice, _ agent: String, _ key: String, _ computerOnly: Bool) -> some View {
-        let title = computerOnly ? pc.name : (agent == "claude" ? "Claude Code" : "OpenAI Codex")
+        let title = computerOnly ? environmentTitle(pc) : WorkspaceDevice.agentName(agent)
         return Button {
             Task { await state.refresh(flow, selecting: pc.key(agent)) }
         } label: {
@@ -899,7 +1127,7 @@ private struct WorkspaceDashboard: View {
                 newTitle = session.title
                 renaming = session
             } label: { Label("重命名", image: "OpenAIEditPencil") }
-            .disabled(state.device?.online != true || state.connectionUnconfirmed || device.hasSuffix("~claude") || session.activity == "running")
+            .disabled(state.device?.online != true || state.connectionUnconfirmed || WorkspaceDevice.provider(device) != "codex" || session.activity == "running")
             Button {
                 update(session, device: device) { $0.pinned.toggle() }
             } label: { Label(preference.pinned ? "取消置顶" : "置顶", image: preference.pinned ? "OpenAIPinFilled" : "OpenAIPin") }
@@ -911,7 +1139,7 @@ private struct WorkspaceDashboard: View {
                 Button("复制 Desktop 链接") { UIPasteboard.general.string = "preview://chats/" + session.id }
             } label: { Label("复制", image: "OpenAICopy") }
             Button { archive = session } label: { Label("归档", image: "OpenAIArchive") }
-                .disabled(state.device?.online != true || state.connectionUnconfirmed || device.hasSuffix("~claude") || session.activity == "running")
+                .disabled(state.device?.online != true || state.connectionUnconfirmed || WorkspaceDevice.provider(device) != "codex" || session.activity == "running")
             Button {
                 update(session, device: device) { $0.hidden = true }
             } label: { Label("从主页移除", image: "OpenAIEyeOff") }
@@ -1423,6 +1651,24 @@ private struct WorkspaceDeviceGroup: Identifiable {
     let otherAuthorizations: [WorkspaceDevice]
     var id: String { primary.id }
 
+    static func resolve(_ devices: [WorkspaceDevice], selected: String?, restoring: Bool,
+                        pairedAfter previous: Set<String>?) -> WorkspaceDevice? {
+        let current = devices.first { $0.id == selected.map(WorkspaceDevice.computer) }
+        if let previous {
+            let added = devices.filter { !previous.contains($0.id) && $0.online }
+            if added.count == 1 { return added[0] }
+        }
+        guard let current else { return devices.first(where: \.online) ?? devices.first }
+        // Resolve a stale saved selection only. Never migrate chat IDs, drafts or grants.
+        if !current.online && (restoring || previous != nil),
+           let group = displayGroups(devices).first(where: { group in
+               group.primary.online && group.otherAuthorizations.contains { $0.id == current.id }
+           }) {
+            return group.primary
+        }
+        return current
+    }
+
     static func displayGroups(_ devices: [WorkspaceDevice]) -> [Self] {
         func key(_ device: WorkspaceDevice) -> String {
             let label = device.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -1529,7 +1775,7 @@ struct WorkspaceDevicesPage: View {
         .overlay(alignment: .top) { FarlinkStatusBanner(text: deviceMessage, onDismiss: { deviceMessage = nil }) }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
-        .refreshable { await state.refresh(flow) }
+        .refreshable { await state.refresh(flow, rediscoverAgents: true) }
         .sheet(isPresented: $scanning, onDismiss: inspectTicket) {
             NavigationStack {
                 DesktopScanner { value in
@@ -1595,7 +1841,7 @@ struct WorkspaceDevicesPage: View {
                                 HStack {
                                     VStack(alignment: .leading) {
                                         Text(mobile.displayName)
-                                        if let model = mobile.model, model != mobile.displayName {
+                                        if let model = mobile.displayModel, model != mobile.displayName {
                                             Text(model).font(.footnote).foregroundStyle(.secondary)
                                         }
                                         Text(Date(timeIntervalSince1970: mobile.authorizedAt / 1000), style: .date)
@@ -1728,7 +1974,7 @@ private struct WorkspaceSearch<MenuActions: View>: View {
             ScrollView {
                 LazyVStack(spacing: 16) {
                     if let device {
-                        let ordered = sessions.sorted { ($0.updatedAt ?? 0) > ($1.updatedAt ?? 0) }
+                        let ordered = sessions.sorted { $0.activityTime > $1.activityTime }
                         let byChat = Dictionary(ordered.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
                         let chatHits = Dictionary(shownHits.filter { $0.kind == "chat" }.map { ($0.chat, $0.snippet) },
                                                   uniquingKeysWith: { first, _ in first })
@@ -1796,7 +2042,7 @@ private struct WorkspaceSearch<MenuActions: View>: View {
             guard let device else { return }
             let value = term
             do { try await Task.sleep(for: .milliseconds(160)) } catch { return }
-            let chats = sessions.sorted { ($0.updatedAt ?? 0) > ($1.updatedAt ?? 0) }.map(\.id)
+            let chats = sessions.sorted { $0.activityTime > $1.activityTime }.map(\.id)
             let results = await ChatDiskCache.shared.searchContent(value, account: accountID, device: device, chats: chats)
             guard !Task.isCancelled else { return }
             hits = results

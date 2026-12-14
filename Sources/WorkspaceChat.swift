@@ -187,6 +187,7 @@ private struct ChatActionResponse: Decodable, Sendable {
 }
 
 private struct ChatTimelineRow: Codable, Equatable, Identifiable, Sendable {
+    var turnLead: [ChatTimelineRow]? = nil
     let id: String
     let kind: String
     let text: String?
@@ -215,6 +216,87 @@ private struct ChatTurn: Identifiable {
     let id: String
     var rows: [ChatTimelineRow] = []
 
+    private static let desktopMarkers = try? NSRegularExpression(
+        pattern: #"(?<!\\)\\([#*_\[\]])|^( *\d+)\\(\.)|^( *)\\(-)(?= )|(?<=https)\\(:)(?=//)"#)
+
+    // Also cover prompts cached before the Bridge learned about Desktop line breaks.
+    static func displayPrompt(_ text: String) -> String {
+        guard text.contains("\\"), text.contains("\n") else { return text }
+        var lines = text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
+        // Desktop exports also escape list markers and URL punctuation.
+        let exported = lines.dropLast().prefix(12).filter {
+            $0.trimmingCharacters(in: .whitespaces).hasSuffix("\\")
+        }.count >= 2
+        var fence: String?
+        for i in lines.indices {
+            let line = lines[i].trimmingCharacters(in: .whitespaces)
+            if let marker = fence {
+                if line.hasPrefix(marker) { fence = nil }
+                continue
+            }
+            if line.hasPrefix("```") || line.hasPrefix("~~~") {
+                fence = String(line.prefix(3))
+                continue
+            }
+            guard !line.contains(":\\"), !line.hasPrefix("\\\\"),
+                  !lines[i].hasPrefix("    "), !lines[i].hasPrefix("\t") else { continue }
+            if i + 1 < lines.count, line.hasSuffix("\\"), !line.hasSuffix("\\\\"),
+               exported || !line.hasSuffix(" \\"), let end = lines[i].lastIndex(of: "\\") {
+                lines[i].removeSubrange(end...)
+            }
+            if exported, let desktopMarkers, lines[i].contains("\\"), !lines[i].contains("`") {
+                let value = lines[i]
+                lines[i] = desktopMarkers.stringByReplacingMatches(in: value,
+                    range: NSRange(value.startIndex..., in: value), withTemplate: "$1$2$3$4$5$6")
+            }
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    var openingPrompt: ChatTimelineRow? {
+        // A cached prefix can predate turnLead. Later pages can carry the
+        // original prompt even when the first cached row has no context.
+        for row in rows {
+            if let lead = row.turnLead?.first, lead.kind == "user", lead.turnId == id {
+                return rows.first(where: { $0.kind == "user" && $0.id == lead.id }) ?? lead
+            }
+        }
+        return rows.first?.kind == "user" ? rows.first : nil
+    }
+
+    func showsLiveTimer(lastRow: ChatTimelineRow?, running: Bool, activeID: String?) -> Bool {
+        guard let tail = rows.last, tail.id == lastRow?.id, tail.turnId == lastRow?.turnId,
+              running, activeID == nil || activeID == id else { return false }
+        return tail.turnStatus == "inProgress" || tail.turnStatus?.isEmpty != false
+    }
+
+    // Include page context for delivery reconciliation without inserting extra
+    // timeline rows or changing pagination anchors. Prefer the actual row.
+    static func userRows(_ rows: [ChatTimelineRow]) -> [ChatTimelineRow] {
+        var seen = Set(rows.lazy.filter { $0.kind == "user" }.map(\.id))
+        var result: [ChatTimelineRow] = []
+        for row in rows {
+            if let lead = row.turnLead?.first, lead.kind == "user",
+               let id = row.turnId, lead.turnId == id, seen.insert(lead.id).inserted {
+                result.append(lead)
+            }
+            if row.kind == "user" { result.append(row) }
+        }
+        return result
+    }
+
+    // An overlapping page may have no new IDs, but still supplies context
+    // missing in a pre-turnLead cache. Never replace live body/status here.
+    static func restoreLeads(_ incoming: [ChatTimelineRow], in rows: inout [ChatTimelineRow]) {
+        for row in incoming {
+            guard let lead = row.turnLead?.first, let turn = row.turnId, lead.kind == "user",
+                  lead.turnId == turn, let index = rows.firstIndex(where: {
+                      $0.id == row.id && $0.turnId == turn && $0.turnLead?.first == nil
+                  }) else { continue }
+            rows[index].turnLead = [lead]
+        }
+    }
+
     static func group(_ rows: [ChatTimelineRow]) -> [Self] {
         var result: [Self] = []
         var turns: [String: Int] = [:]
@@ -236,10 +318,45 @@ private struct ChatTurn: Identifiable {
         return result
     }
 
+    // Shared presentation rules. Providers only supply the semantic event type.
+    private static let activities: [(kind: String, title: String, icon: String)] = [
+        ("read", "已读取文件", "OpenAIFile"),
+        ("commandExecution", "运行了命令", "OpenAITerminal"),
+        ("imageView", "查看了图片", "OpenAIImageSquare"),
+        ("webSearch", "搜索了网页", "OpenAISearch"),
+        ("mcpToolCall", "调用 MCP 工具", "OpenAICode"),
+        ("dynamicToolCall", "调用工具", "OpenAICode"),
+        ("imageGeneration", "生成图像", "OpenAIImageSquare"),
+        ("plan", "更新计划", "OpenAICode")
+    ]
+
+    static func activityKind(_ row: ChatTimelineRow) -> String {
+        row.readNames?.isEmpty == false ? "read" : row.activityType ?? ""
+    }
+
+    static func activityIcon(_ row: ChatTimelineRow) -> String {
+        let kind = activityKind(row)
+        if kind == "fileChange" { return "OpenAIFile" }
+        return activities.first { $0.kind == kind }?.icon ?? "OpenAICode"
+    }
+
+    var activityHeading: (title: String, icon: String) {
+        let kinds = Set(rows.map(Self.activityKind))
+        let items = Self.activities.filter { kinds.contains($0.kind) }
+        guard let first = items.first else { return (rows.last?.title ?? "执行记录", "OpenAICode") }
+        return (items.map { $0.title }.joined(separator: "、"), first.icon)
+    }
+
+    static func standalone(_ row: ChatTimelineRow) -> Bool {
+        row.kind == "activity" && (row.activityType == "contextCompaction" || row.activityType == "reconnecting")
+    }
+
     static func batches(_ rows: [ChatTimelineRow]) -> [Self] {
         var result: [Self] = []
         for row in rows {
-            if row.kind != "activity" || result.last?.rows.first?.kind != "activity" {
+            let previous = result.last?.rows.first
+            let joinsTools = previous.map { $0.kind == "activity" && !standalone($0) } ?? false
+            if row.kind != "activity" || standalone(row) || !joinsTools {
                 result.append(Self(id: row.id))
             }
             result[result.count - 1].rows.append(row)
@@ -272,6 +389,7 @@ private struct ChatSnapshot: Codable, Sendable {
     var historyCursor: String? = nil
     var historyKnown: Bool? = nil
     var extendedHistory: Bool? = nil
+    var historyBoundaryID: String? = nil
     var imagePageCursors: [String: String]? = nil
 }
 
@@ -582,7 +700,7 @@ private struct ChatDisclosure<Content: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Button {
-                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.20)) { overrideExpanded = !expanded }
+                overrideExpanded = !expanded
             } label: {
                 HStack(spacing: 8) {
                     if let icon { chatActivityIcon(icon) }
@@ -611,14 +729,11 @@ private struct ChatDisclosure<Content: View>: View {
                     .padding(.vertical, 10)
                     .accessibilityHidden(true)
             }
-            if expanded {
-                content()
-                    .padding(.bottom, icon == nil ? 14 : 6)
-                    .transition(reduceMotion ? .identity : .opacity)
+            ChatReveal(expanded: expanded) { _ in
+                content().padding(.bottom, icon == nil ? 14 : 6)
             }
         }
         .clipped()
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.20), value: expanded)
         .onChange(of: initiallyExpanded) { _, _ in overrideExpanded = nil }
     }
 }
@@ -727,7 +842,6 @@ private struct ChatInlineImage: View {
 }
 
 private struct ChatUserText: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let text: String
     @State private var expanded = false
     @State private var fullHeight: CGFloat = 0
@@ -735,20 +849,25 @@ private struct ChatUserText: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(text)
-                .font(.system(size: 20))
-                .lineSpacing(6)
-                .lineLimit(expanded ? nil : 7)
-                .textSelection(.enabled)
-                .background(alignment: .topLeading) {
-                    Text(text).font(.system(size: 20)).lineSpacing(6).lineLimit(8)
-                        .fixedSize(horizontal: false, vertical: true).hidden()
-                        .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { fullHeight = $0 }
-                        .accessibilityHidden(true)
-                }
-                .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height in
-                    if !expanded { limitedHeight = height }
-                }
+            ChatReveal(expanded: expanded, previewHeight: limitedHeight) { mounted in
+                Text(text)
+                    .font(.system(size: 20))
+                    .lineSpacing(6)
+                    .lineLimit(mounted ? nil : 7)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                    .background(alignment: .topLeading) {
+                        if !mounted {
+                            Text(text).font(.system(size: 20)).lineSpacing(6).lineLimit(8)
+                            .fixedSize(horizontal: false, vertical: true).hidden()
+                            .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { fullHeight = $0 }
+                                .accessibilityHidden(true)
+                        }
+                    }
+                    .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height in
+                        if !mounted { limitedHeight = height }
+                    }
+            }
             if expanded || fullHeight > limitedHeight + 1 {
                 Button(expanded ? "收起" : "显示更多") { setExpanded(!expanded) }
                 .font(.footnote.weight(.medium))
@@ -757,7 +876,6 @@ private struct ChatUserText: View {
             }
         }
         .clipped()
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.20), value: expanded)
         #if CHAT_CAPTURE
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("farlink.capture.toggle-long"))) { event in
             if text.hasPrefix("折叠验收："), let value = event.object as? Bool { setExpanded(value) }
@@ -769,7 +887,7 @@ private struct ChatUserText: View {
     }
 
     private func setExpanded(_ target: Bool) {
-        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.20)) { expanded = target }
+        expanded = target
     }
 }
 
@@ -1583,6 +1701,7 @@ struct WorkspaceChat: View {
     @State private var historyCursor: String?
     @State private var historyKnown = false
     @State private var extendedHistory = false
+    @State private var historyBoundaryID: String?
     @State private var paging = false
     @State private var pagingError: String?
     @State private var chatRequests: [ChatRequest] = []
@@ -1595,6 +1714,8 @@ struct WorkspaceChat: View {
     @State private var undoneTurns: Set<String> = []
     @AppStorage private var pendingTurnAction: Data
     @AppStorage private var pendingChatRequest: String
+    @State private var presentedRequest: ChatRequest?
+    @State private var requestDrafts: [String: [String: String]] = [:]
     @State private var inspectedRequest: ChatRequest?
     @State private var requestReceiptLabel: String?
     @State private var checkingRequest = false
@@ -1602,7 +1723,8 @@ struct WorkspaceChat: View {
     @State private var canSend = false
     @State private var confirmedReadOnly = false
     @State private var submitting = false
-    @State private var stopping = false
+    @State private var stoppingTurnID: String?
+    private var stopping: Bool { stoppingTurnID != nil && stoppingTurnID == activeTurnId }
     @State private var error: String?
     @State private var connectionError: String?
     @State private var atBottom = true
@@ -1634,6 +1756,7 @@ struct WorkspaceChat: View {
     @State private var checkingDelivery = false
     @State private var liveCursor = ""
     @State private var liveText: [ChatLiveText] = []
+    @State private var liveRetry: ChatLiveText?
     @State private var liveOutputs: [ChatLiveText] = []
     @State private var liveAvailable = false
     @State private var queueEntries: [ChatQueuedEntry] = []
@@ -1707,7 +1830,88 @@ struct WorkspaceChat: View {
         nonmutating set { outgoingData = (try? JSONEncoder().encode(newValue)) ?? Data() }
     }
 
-    var body: some View {
+    private var unmatchedOutgoing: [ChatOutgoingMessage] {
+        guard !outgoingData.isEmpty else { return [] }
+        let queued = outgoingMessages
+        guard !queued.isEmpty else { return [] }
+        let users = ChatTurn.userRows(timeline)
+        var consumed = Set(queued.compactMap(\.canonicalID))
+        return queued.filter { message in
+            guard message.canonicalID == nil else { return false }
+            if let exact = users.first(where: { $0.clientId == message.id }) {
+                consumed.insert(exact.id)
+                return false
+            }
+            guard let turn = message.acceptedTurnID, message.dispatched == true,
+                  let row = users.first(where: {
+                      $0.clientId == nil && $0.turnId == turn && !consumed.contains($0.id) &&
+                      message.text == $0.text
+                  }) else { return true }
+            consumed.insert(row.id)
+            return false
+        }
+    }
+
+    @ViewBuilder
+    private func requestPanel(_ selected: ChatRequest) -> some View {
+        if chatRequests.contains(selected) {
+            ChatRequestCard(request: selected, sending: answeringRequest == selected.id,
+                canRespond: canSend && answeringRequest == nil && pendingChatRequest != selected.id,
+                decide: { choice in Task { await respond(to: selected, decision: choice) } },
+                answer: { values in Task { await respond(to: selected, answers: values) } },
+                inspect: { inspectedRequest = selected },
+                refresh: { Task { await refreshRequestStatus(selected.id) } },
+                answers: Binding(get: { requestDrafts[selected.id] ?? [:] },
+                                 set: { requestDrafts[selected.id] = $0 }))
+            .sheet(item: $inspectedRequest) { request in
+                requestDetail(request)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func requestDetail(_ selected: ChatRequest) -> some View {
+        let current = chatRequests.first { $0.id == selected.id }
+        let available = current == selected && selected.state == "pending" && canSend && answeringRequest == nil && pendingChatRequest != selected.id
+        if selected.kind == "mcp", current == selected {
+            ChatMCPForm(request: selected, canSubmit: available) { values in
+                Task { await respond(to: selected, form: values) }
+            }
+        } else if selected.kind == "file", current == selected {
+            ChatChangesSheet(changes: selected.changes ?? [], allowApproval: available &&
+                selected.reviewIncomplete == false && selected.decisions.contains("accept")) {
+                Task { await respond(to: selected, decision: "accept") }
+            }
+        } else {
+            ContentUnavailableView("请求已更新或结束", systemImage: "clock",
+                description: Text("关闭后可在聊天中查看最新状态。"))
+                .presentationDetents([.medium])
+        }
+    }
+
+    @ViewBuilder
+    private var requestShortcut: some View {
+        if let first = chatRequests.first {
+            if chatRequests.count == 1 {
+                Button { closeComposer(); presentedRequest = first } label: {
+                    Label(first.sheetTitle, systemImage: first.kind == "question" ? "questionmark.bubble" : "checkmark.shield")
+                }
+            } else {
+                Menu {
+                    ForEach(chatRequests) { item in
+                        Button(item.reason.isEmpty ? item.sheetTitle : item.reason) {
+                            closeComposer()
+                            presentedRequest = item
+                        }
+                    }
+                } label: {
+                    Label("查看请求（\(chatRequests.count)）", systemImage: "checklist")
+                }
+            }
+        }
+    }
+
+    private var chatLayout: some View {
         ZStack(alignment: .bottom) {
             GeometryReader { viewport in
                 transcript(width: viewport.size.width)
@@ -1746,10 +1950,14 @@ struct WorkspaceChat: View {
                         .foregroundStyle(.primary)
                 }
                 .tint(.primary)
-                .disabled(device.hasSuffix("~claude"))
+                .disabled(WorkspaceDevice.provider(device) != "codex")
                 .accessibilityLabel("打开工作区")
             }
         }
+    }
+
+    private var chatSession: some View {
+        chatLayout
         .sheet(isPresented: $showingWorkspace) {
             ChatWorkspaceBrowser(list: { path, _ in
                 .init(path: path, name: "Farlink", entries: [
@@ -1766,6 +1974,11 @@ struct WorkspaceChat: View {
             await prepareCapture(fixture == "pad-keyboard" ? "focused" : fixture)
         }
         .refreshable { await loadOlder() }
+
+    }
+
+    private var chatSheets: some View {
+        chatSession
         .fullScreenCover(item: $gallery, onDismiss: {
             if restoreGalleryFocus {
                 restoreGalleryFocus = false
@@ -1802,22 +2015,22 @@ struct WorkspaceChat: View {
         .sheet(item: $fileReview) { review in
             ChatChangesSheet(changes: review.changes)
         }
-        .sheet(item: $inspectedRequest) { selected in
-            let current = chatRequests.first { $0.id == selected.id }
-            let available = current?.state == "pending" && canSend && answeringRequest == nil
-            if selected.kind == "mcp", current != nil {
-                ChatMCPForm(request: selected, canSubmit: available) { values in
-                    Task { await respond(to: selected, form: values) }
-                }
-            } else if selected.kind == "file", current != nil {
-                ChatChangesSheet(changes: selected.changes ?? [], allowApproval: available &&
-                    selected.reviewIncomplete == false && selected.decisions.contains("accept")) {
-                    Task { await respond(to: selected, decision: "accept") }
-                }
-            } else {
-                ContentUnavailableView("请求已更新或结束", systemImage: "clock",
-                    description: Text("关闭后可在聊天中查看最新状态。"))
-                    .presentationDetents([.medium])
+        .sheet(item: $presentedRequest) { selected in
+            requestPanel(selected)
+        }
+        .onChange(of: chatRequests) { previous, current in
+            requestDrafts = requestDrafts.filter { entry in
+                current.contains { $0.id == entry.key && $0.state == "pending" && previous.contains($0) }
+            }
+            if let selected = presentedRequest, !current.contains(selected) {
+                inspectedRequest = nil
+                presentedRequest = nil
+            }
+            if presentedRequest == nil, let next = current.first(where: {
+                $0.state == "pending" && !previous.contains($0) && $0.id != pendingChatRequest
+            }) {
+                closeComposer()
+                presentedRequest = next
             }
         }
         .sheet(item: $turnAction) { action in
@@ -1829,7 +2042,7 @@ struct WorkspaceChat: View {
             restoreComposerFocus()
             if resumeEffort { resumeEffort = false; showPanel(.effort) }
         }) {
-            ChatModelConfiguration(options: options, model: $modelID, effort: $effort, speed: $speed)
+            ChatModelConfiguration(options: options, model: $modelID, effort: $effort, speed: $speed, showSpeed: WorkspaceDevice.provider(device) == "codex")
         }
         .fullScreenCover(isPresented: $camera, onDismiss: restoreComposerFocus) {
             ChatAttachmentCamera { image in
@@ -1837,6 +2050,10 @@ struct WorkspaceChat: View {
                 camera = false
             }.ignoresSafeArea()
         }
+    }
+
+    var body: some View {
+        chatSheets
         .photosPicker(isPresented: $photoPicker, selection: $selectedPhotos, maxSelectionCount: 4, matching: .any(of: [.images, .videos]))
         .onChange(of: photoPicker) { _, open in
             if !open && selectedPhotos.isEmpty { restoreComposerFocus() }
@@ -1929,7 +2146,7 @@ struct WorkspaceChat: View {
                 turnId: turnID, turnStatus: active && (name != "scroll-replay" || turnID == "replay-stream-turn") ? "inProgress" : "completed",
                 turnDurationMs: 4200, phase: phase,
                 turnStartedAt: Int(Date().timeIntervalSince1970 * 1000) - 4200,
-                activityType: kind == "activity" ? ((id == "cmd" || id == "replay-tool") ? "commandExecution" : id == "change" ? "fileChange" : "imageView") : nil,
+                activityType: kind == "activity" ? ((id == "cmd" || id == "replay-tool") ? "commandExecution" : id == "change" ? "fileChange" : id == "compact" ? "contextCompaction" : "imageView") : nil,
                 durationMs: nil, exitCode: nil, readNames: nil,
                 changes: id == "change" ? [.init(path: "Sources/WorkspaceChat.swift", kind: "update", movePath: nil,
                     diff: "@@ -1,2 +1,2 @@\n-旧的聊天标题\n+更新后的聊天标题\n 其余正文",
@@ -2003,6 +2220,7 @@ struct WorkspaceChat: View {
         }
         if name == "activity-collapsed" || name == "activity-expanded" {
             timeline = [row("divider-user", kind: "user", text: "请核对分隔线。"),
+                        row("cmd", kind: "activity"), row("compact", kind: "activity"),
                         row("divider-comment", kind: "assistant", text: "先检查整个思考区的上下间距。", phase: "commentary"),
                         row("divider-reply", kind: "assistant", text: "展开或收起时，分隔线与相邻文字保持相同间距。", phase: "final_answer")]
         }
@@ -2096,6 +2314,19 @@ struct WorkspaceChat: View {
                 try? await Task.sleep(for: .milliseconds(52))
             }
             trace.phase = "collapse-preparation"
+            let followups = ChatTurn.group([
+                row("first", kind: "user", text: "第一条", turnID: "multi"),
+                row("second", kind: "user", text: "第二条", turnID: "multi")
+            ])
+            precondition(followups.first?.openingPrompt?.id == "first")
+            var partial = row("activity-before", kind: "activity", title: "工具", turnID: "multi")
+            partial.turnLead = [row("first", kind: "user", text: "第一条", turnID: "multi")]
+            precondition(ChatTurn.group([partial]).first?.openingPrompt?.id == "first")
+            let cached = row("legacy", kind: "activity", title: "工具", turnID: "multi")
+            precondition(ChatTurn.group([cached, partial]).first?.openingPrompt?.id == "first")
+            precondition(ChatTurn.displayPrompt("\\# 标题\\\n1\\. 任务\\\n\\- 继续") == "# 标题\n1. 任务\n- 继续")
+            precondition(ChatTurn.displayPrompt("甲\\\n\\\n乙") == "甲\n\n乙")
+            precondition(ChatTurn.displayPrompt("C:\\work\\\n乙") == "C:\\work\\\n乙")
             let collapseText = String(repeating: "折叠验收：这是一段用于验证长消息收起位置的文本。\n", count: 60)
             timeline.append(row("replay-collapse", kind: "user", text: collapseText, turnID: "replay-collapse-turn"))
             requestScroll(to: "replay-collapse-turn", anchor: .bottom)
@@ -2199,6 +2430,11 @@ struct WorkspaceChat: View {
                     row("old-reply", kind: "assistant", text: "这是从前一页补回的历史消息。", phase: "final_answer", turnID: "fixture-old")], at: 0)
             }
         }
+        if name == "claude-write" {
+            chatRequests = [.init(id: "fixture-write", kind: "command", turnId: "fixture-turn",
+                reason: "Claude · Write", command: #"{"file_path":"E:\\Demo\\Review\\example.txt","content":"6"}"#,
+                decisions: ["decline", "accept", "allowDirectoryForSession"], questions: [], state: "pending")]
+        }
         if name == "approval" || name == "question" {
             let question = name == "question"
             chatRequests = [.init(id: "fixture-request", kind: question ? "question" : "command", turnId: "fixture-turn",
@@ -2283,6 +2519,7 @@ struct WorkspaceChat: View {
         case "undo-confirm":
             turnAction = .init(id: "fixture-action", turnID: "fixture-turn", kind: .undo)
         case "approval-diff", "mcp-form":
+            presentedRequest = chatRequests.first
             inspectedRequest = chatRequests.first
         case "draft-preview", "draft-upload-preview":
             openDraftGallery("fixture-draft-photo", thumbnail: UIImage(named: "FarlinkMark"))
@@ -2300,23 +2537,24 @@ struct WorkspaceChat: View {
 
     private func transcript(width: CGFloat) -> some View {
         let horizontalInset: CGFloat = width > 550 ? 28 : 16
+        // Decode staged previews once for the entire transcript, not per expanded row.
+        let staged = outgoingData.isEmpty ? [] : outgoingMessages
         return ScrollViewReader { reader in
         ScrollView(.vertical) {
             // LazyVStack estimates the offscreen height using visible rows. A
             // long bubble changing height can move the entire scroll range.
             VStack(alignment: .leading, spacing: 22) {
-                if messages != nil || !outgoingData.isEmpty && !outgoingMessages.isEmpty {
+                if messages != nil || !staged.isEmpty {
                     let messages = self.messages ?? []
                     Color.clear.frame(height: 0).accessibilityHidden(true).id("chat-transcript-top")
                     historyHeader
-                    if messages.isEmpty && timeline.isEmpty && outgoingMessages.isEmpty && !running {
+                    if messages.isEmpty && timeline.isEmpty && staged.isEmpty && !running {
                         ContentUnavailableView { Label("暂无消息", image: "OpenAIChat") }
                     }
                     ForEach(ChatTurn.group(timeline)) { turn in
                         VStack(alignment: .leading, spacing: 22) {
-                            turnContent(turn, active: turn.rows.last?.turnStatus == "inProgress" ||
-                                (turn.rows.last?.turnStatus?.isEmpty != false && turn.rows.last?.id == timeline.last?.id &&
-                                    (running || externalRunning)))
+                            turnContent(turn, staged: staged, active: turn.showsLiveTimer(lastRow: timeline.last,
+                                running: running || externalRunning, activeID: activeTurnId))
                         }
                         .background {
                             if #unavailable(iOS 18) {
@@ -2332,7 +2570,7 @@ struct WorkspaceChat: View {
                             else { replyText(message.text) }
                         }
                     }
-                    ForEach(outgoingMessages.filter { $0.canonicalID == nil }) { message in
+                    ForEach(unmatchedOutgoing) { message in
                         VStack(alignment: .trailing, spacing: 8) {
                             outgoingAttachments(message)
                             if !message.text.isEmpty {
@@ -2348,21 +2586,15 @@ struct WorkspaceChat: View {
                     ForEach(liveText.filter { entry in
                         !timeline.contains { $0.id == entry.id && $0.turnId == entry.turnId }
                     }) { entry in
-                        replyText(entry.text)
+                        replyText(entry.text, streaming: true)
                     }
                     if !liveAvailable, liveText.isEmpty, let preview = run?.preview, !preview.isEmpty, messages.last?.text != preview {
-                        replyText(preview)
+                        replyText(preview, streaming: true)
+                    }
+                    if liveAvailable, let retry = liveRetry, activeTurnId == nil || retry.turnId == activeTurnId {
+                        chatActivityLabel(retry.text, icon: "OpenAIArrowRotateCw")
                     }
                     ForEach(queueEntries) { entry in queueEntry(entry) }
-                    ForEach(chatRequests) { request in
-                        ChatRequestCard(request: request, sending: answeringRequest == request.id,
-                            canRespond: canSend, decide: { decision in
-                                Task { await respond(to: request, decision: decision) }
-                            }, answer: { answers in
-                                Task { await respond(to: request, answers: answers) }
-                            }, inspect: { inspectedRequest = request },
-                            refresh: { Task { await refreshRequestStatus(request.id) } })
-                    }
                     if let requestReceiptLabel, !pendingChatRequest.isEmpty,
                        !chatRequests.contains(where: { $0.id == pendingChatRequest }) {
                         HStack {
@@ -2460,6 +2692,7 @@ struct WorkspaceChat: View {
 
     private var composer: some View {
         VStack(alignment: .leading, spacing: 7) {
+            requestShortcut.font(.subheadline.weight(.medium)).tint(accent)
             if !pendingID.isEmpty && !submitting && error != nil {
                 Button("结束核对，保留草稿") { confirmingReset = true }
                     .font(.footnote)
@@ -2491,7 +2724,7 @@ struct WorkspaceChat: View {
                         Button { showPanel(.effort) } label: {
                             let level = effort.isEmpty ? selectedModel?.defaultEffort : effort
                             HStack(spacing: 4) {
-                                Text(device.hasSuffix("~claude") ? "Claude Code" : (selectedModel?.composerName ?? (optionsError ? "模型加载失败" : "正在读取模型")))
+                                Text(WorkspaceDevice.provider(device) == "claude" ? "Claude Code" : (selectedModel?.composerName ?? (optionsError ? "模型加载失败" : "正在读取模型")))
                                     .fontWeight(.medium)
                                 if selectedModel != nil, let level { Text(ChatComposerOptions.effortLabel(level)).foregroundStyle(.secondary) }
                             }
@@ -2501,7 +2734,7 @@ struct WorkspaceChat: View {
                             .frame(minHeight: 44)
                         }
                         .buttonStyle(.plain)
-                        .disabled(device.hasSuffix("~claude") || !pendingID.isEmpty || !canSend)
+                        .disabled(WorkspaceDevice.provider(device) == "claude" || !pendingID.isEmpty || !canSend)
                         Spacer(minLength: 0)
                     }
                     if expanded || !hasDraft || activeTurnId != nil { microphoneButton }
@@ -2578,7 +2811,7 @@ struct WorkspaceChat: View {
                 .accessibilityLabel("添加")
         }
             .buttonStyle(.plain)
-            .disabled(!canSend || device.hasSuffix("~claude"))
+            .disabled(!canSend || WorkspaceDevice.provider(device) == "claude")
             .allowsHitTesting(pendingID.isEmpty && !submitting)
     }
 
@@ -2727,8 +2960,8 @@ struct WorkspaceChat: View {
                     }
                     attachmentAction("照片和视频", icon: "OpenAIImageSquare") { openPicker { photoPicker = true } }
                     attachmentAction("文件", icon: "OpenAIPaperclipAttach") { openPicker { filePicker = true } }
-                    attachmentAction("插件", icon: "OpenAIPlugin") { showPanel(.plugins) }
-                    if (running || externalRunning), hasDraft, pendingID.isEmpty {
+                    if WorkspaceDevice.provider(device) == "codex" { attachmentAction("插件", icon: "OpenAIPlugin") { showPanel(.plugins) } }
+                    if WorkspaceDevice.provider(device) == "codex", (running || externalRunning), hasDraft, pendingID.isEmpty {
                         attachmentAction("完成后发送", icon: "OpenAIArrowUp") {
                             showPanel(nil)
                             Task { await submit(queued: true) }
@@ -2745,7 +2978,7 @@ struct WorkspaceChat: View {
                         ZStack(alignment: .leading) {
                             Image("OpenAIBolt").resizable().scaledToFit().frame(width: 24, height: 24).foregroundStyle(.secondary)
                             HStack(spacing: 7) {
-                                Text(selectedModel?.name ?? "模型配置").font(.system(size: 24, weight: .semibold))
+                                Text(selectedModel?.name ?? "模型配置").font(.system(size: 24, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.75)
                                 if let level = selectedModel?.defaultEffort {
                                     Text(ChatComposerOptions.effortLabel(effort.isEmpty ? level : effort)).foregroundStyle(.secondary)
                                 }
@@ -2868,7 +3101,7 @@ struct WorkspaceChat: View {
             .opacity(submitting || !pendingID.isEmpty || confirmedReadOnly ? 0.45 : 1)
             .accessibilityLabel("发送消息")
             .contextMenu {
-                if (running || externalRunning), hasDraft, pendingID.isEmpty {
+                if WorkspaceDevice.provider(device) == "codex", (running || externalRunning), hasDraft, pendingID.isEmpty {
                     Button("完成后发送", systemImage: "clock") { Task { await submit(queued: true) } }
                 }
             }
@@ -2897,7 +3130,7 @@ struct WorkspaceChat: View {
 
     private func userBubble(_ text: String, images: [ChatImageReference] = [], attachments: [ChatFileReference] = [],
                             batchID: String? = nil, waiting: Bool = false) -> some View {
-        let visibleText = text.replacingOccurrences(of: "[ \\t\\r\\n]+$", with: "", options: .regularExpression)
+        let visibleText = ChatTurn.displayPrompt(text).replacingOccurrences(of: "[ \\t\\r\\n]+$", with: "", options: .regularExpression)
         return VStack(alignment: .trailing, spacing: 8) {
             if !images.isEmpty {
                 FarlinkMessageAttachmentStrip {
@@ -2940,20 +3173,25 @@ struct WorkspaceChat: View {
         .padding(.leading, 32)
     }
 
-    private func replyText(_ text: String) -> some View {
-        ChatMarkdown(text: text, files: files) { file in Task { await openFile(file) } }
+    @ViewBuilder
+    private func replyText(_ text: String, streaming: Bool = false) -> some View {
+        if streaming {
+            ChatStreamingMarkdown(text: text, files: files) { file in Task { await openFile(file) } }
+        } else {
+            ChatMarkdown(text: text, files: files) { file in Task { await openFile(file) } }
+        }
     }
 
     @ViewBuilder
-    private func turnContent(_ turn: ChatTurn, active: Bool) -> some View {
-        let first = turn.rows.first?.kind == "user" ? turn.rows.first : nil
+    private func turnContent(_ turn: ChatTurn, staged: [ChatOutgoingMessage], active: Bool) -> some View {
+        let first = turn.openingPrompt
         let assistant = turn.rows.last { $0.kind == "assistant" }
         let final = !active && assistant?.phase != "commentary" ? assistant : nil
         let steps = turn.rows.filter { $0.id != first?.id && $0.id != final?.id && $0.activityType != "fileChange" && $0.kind != "quota" }
         let changedFiles = Array(Set(turn.rows.filter { $0.activityType == "fileChange" && $0.status != "failed" }
             .flatMap { $0.files ?? [] })).sorted()
         let changes = combinedChanges(turn.rows)
-        if let first { timelineEntry(first) }
+        if let first { timelineEntry(first, staged: staged) }
         let hasDisclosure = !steps.isEmpty || active || turn.rows.last?.turnDurationMs != nil
         VStack(alignment: .leading, spacing: 0) {
             if hasDisclosure {
@@ -2963,22 +3201,35 @@ struct WorkspaceChat: View {
                 ChatDisclosure(title: title, icon: nil, initiallyExpanded: active || captureExpanded, liveStart: started) {
                     VStack(alignment: .leading, spacing: 12) {
                         ForEach(ChatTurn.batches(steps)) { batch in
-                            if batch.rows.first?.kind == "activity" {
-                                ChatDisclosure(title: batchTitle(batch.rows), icon: batchIcon(batch.rows), initiallyExpanded: captureExpanded) {
+                            if let event = batch.rows.first, ChatTurn.standalone(event) {
+                                if event.activityType == "contextCompaction" {
+                                    let busy = active && ["running", "inProgress"].contains(event.status ?? "")
+                                    chatActivityLabel(busy ? "正在压缩上下文" : event.status == "failed" ? "上下文压缩失败" : "上下文已自动压缩", icon: "ChatCompaction")
+                                } else {
+                                    chatActivityLabel(event.title ?? "重新连接", icon: "OpenAIArrowRotateCw")
+                                }
+                            } else if batch.rows.first?.kind == "activity" {
+                                let heading = batch.activityHeading
+                                ChatDisclosure(title: heading.title, icon: heading.icon, initiallyExpanded: captureExpanded) {
                                     VStack(alignment: .leading, spacing: 5) {
                                         ForEach(batch.rows) { activityEntry($0) }
                                     }
                                 }
                             } else if let row = batch.rows.first {
-                                timelineEntry(row)
+                                timelineEntry(row, staged: staged)
                             }
                         }
                     }
                 }
+                .task(id: active) {
+                    guard !active else { return }
+                    let texts = steps.compactMap { $0.kind == "assistant" ? $0.text : nil }
+                    if !texts.isEmpty { await ChatMarkdown.prepareDisclosure(texts) }
+                }
             }
             if let final {
                 VStack(alignment: .leading, spacing: 16) {
-                    timelineEntry(final)
+                    timelineEntry(final, staged: staged)
                     if let text = final.text, !text.isEmpty {
                         HStack(spacing: 0) {
                             Button { UIPasteboard.general.string = text } label: {
@@ -3087,36 +3338,6 @@ struct WorkspaceChat: View {
         #endif
     }
 
-    private func batchTitle(_ rows: [ChatTimelineRow]) -> String {
-        let kinds = Set(rows.compactMap(\.activityType))
-        var labels: [String] = []
-        if rows.contains(where: { $0.readNames?.isEmpty == false }) { labels.append("已读取文件") }
-        if kinds.contains("commandExecution"), rows.contains(where: { $0.activityType == "commandExecution" && $0.readNames?.isEmpty != false }) {
-            labels.append("运行了命令")
-        }
-        for (kind, label) in [("imageView", "查看了图片"), ("webSearch", "搜索了网页"), ("mcpToolCall", "调用 MCP 工具"),
-                              ("dynamicToolCall", "调用工具"), ("imageGeneration", "生成图像"), ("plan", "更新计划")] where kinds.contains(kind) {
-            labels.append(label)
-        }
-        return labels.isEmpty ? rows.last?.title ?? "执行记录" : labels.joined(separator: "、")
-    }
-
-    private func batchIcon(_ rows: [ChatTimelineRow]) -> String {
-        if rows.contains(where: { $0.readNames?.isEmpty == false }) { return "OpenAIFile" }
-        let icons = Set(rows.map(activityIcon))
-        return icons.count == 1 ? icons.first ?? "OpenAICode" : "OpenAICode"
-    }
-
-    private func activityIcon(_ row: ChatTimelineRow) -> String {
-        switch row.activityType {
-        case "commandExecution": "OpenAITerminal"
-        case "imageView", "imageGeneration": "OpenAIImageSquare"
-        case "fileChange": "OpenAIFile"
-        case "webSearch": "OpenAISearch"
-        default: "OpenAICode"
-        }
-    }
-
     @ViewBuilder
     private func activityEntry(_ row: ChatTimelineRow) -> some View {
         if let reads = row.readNames, !reads.isEmpty {
@@ -3127,16 +3348,16 @@ struct WorkspaceChat: View {
             let prefix = running ? "正在运行" : elapsed.map { "已在 \($0) 内运行" } ?? "已运行"
             let suffix = row.exitCode.flatMap { $0 == 0 ? nil : "（退出码 \($0)）" } ?? ""
             ChatDisclosure(title: "\(prefix) \(command.split(separator: "\n").first ?? "")\(suffix)",
-                           icon: activityIcon(row), initiallyExpanded: captureExpanded) { activityDetails(row) }
+                           icon: ChatTurn.activityIcon(row), initiallyExpanded: captureExpanded) { activityDetails(row) }
         } else if !row.images.isEmpty {
             chatActivityLabel(row.title ?? "查看图片", icon: "OpenAIImageSquare")
             imageButtons(row.images, batchID: row.id)
         } else if let detail = row.detail, !detail.isEmpty {
-            ChatDisclosure(title: row.title ?? "执行记录", icon: activityIcon(row), initiallyExpanded: false) {
+            ChatDisclosure(title: row.title ?? "执行记录", icon: ChatTurn.activityIcon(row), initiallyExpanded: false) {
                 activityDetails(row)
             }
         } else {
-            chatActivityLabel(row.title ?? "执行记录", icon: activityIcon(row))
+            chatActivityLabel(row.title ?? "执行记录", icon: ChatTurn.activityIcon(row))
         }
     }
 
@@ -3172,9 +3393,9 @@ struct WorkspaceChat: View {
     }
 
     @ViewBuilder
-    private func timelineEntry(_ row: ChatTimelineRow) -> some View {
+    private func timelineEntry(_ row: ChatTimelineRow, staged: [ChatOutgoingMessage]) -> some View {
         if row.kind == "user" {
-            let outgoing = outgoingMessages.first { $0.canonicalID == row.id }
+            let outgoing = staged.first { $0.canonicalID == row.id }
             let showStaged = outgoing.map {
                 row.images.count < $0.imageCount || (row.attachments?.count ?? 0) < $0.fileCount
             } ?? false
@@ -3191,7 +3412,7 @@ struct WorkspaceChat: View {
             let base = row.text ?? ""
             let live = liveText.first { $0.id == row.id && $0.turnId == row.turnId }?.text
             let text = row.turnStatus == "inProgress" && live?.hasPrefix(base) == true ? live ?? base : base
-            if !text.isEmpty { replyText(text) }
+            if !text.isEmpty { replyText(text, streaming: row.turnStatus == "inProgress") }
             imageButtons(row.images, batchID: row.id)
         }
     }
@@ -3315,6 +3536,12 @@ struct WorkspaceChat: View {
     private var runError: String? {
         guard !running, !externalRunning else { return nil }
         if run?.errorCode == "CODEX_USAGE_LIMIT" { return nil }
+        if run?.errorCode == "ANTIGRAVITY_REGION_UNAVAILABLE" {
+            return "Google 暂不支持当前地区使用 Antigravity。"
+        }
+        if run?.status == "failed", device.hasSuffix("~antigravity") {
+            return "Antigravity 执行失败，请检查电脑端的登录和运行状态。"
+        }
         if run?.errorCode == "CODEX_LOGIN_REQUIRED" {
             return "电脑上的 Codex 登录已失效。请在电脑上重新登录后再试。"
         }

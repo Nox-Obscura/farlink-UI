@@ -191,6 +191,36 @@ struct ChatMCPForm: View {
     }
 }
 
+extension ChatRequest {
+    var sheetTitle: String {
+        switch kind {
+        case "question": return "回答问题"
+        case "mcp": return "插件请求"
+        default: return "审批请求"
+        }
+    }
+
+    struct FileOperation {
+        let path: String
+        let content: String?
+        var name: String {
+            path.replacingOccurrences(of: "\\", with: "/").split(separator: "/").last.map(String.init) ?? path
+        }
+    }
+
+    // Only simplify the exact Claude schema. Unknown arguments must stay visible.
+    var claudeFile: FileOperation? {
+        guard kind == "command", reason == "Claude · Write" || reason == "Claude · Read",
+              let fields = try? JSONDecoder().decode([String: String].self, from: Data(command.utf8)),
+              let path = fields["file_path"], !path.isEmpty else { return nil }
+        if reason == "Claude · Write", fields.count == 2, let content = fields["content"] {
+            return FileOperation(path: path, content: content)
+        }
+        if reason == "Claude · Read", fields.count == 1 { return FileOperation(path: path, content: nil) }
+        return nil
+    }
+}
+
 struct ChatRequestCard: View {
     @Environment(\.farlinkAccent) private var accent
     let request: ChatRequest
@@ -200,9 +230,10 @@ struct ChatRequestCard: View {
     let answer: ([String: String]) -> Void
     let inspect: () -> Void
     let refresh: () -> Void
-    @State private var answers: [String: String] = [:]
-    @State private var folded = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Binding var answers: [String: String]
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var confirmDirectory = false
 
     private var isQuestion: Bool { request.kind == "question" }
     private var isMCP: Bool { request.kind == "mcp" }
@@ -210,54 +241,91 @@ struct ChatRequestCard: View {
     private var complete: Bool { request.questions.allSatisfy { !(answers[$0.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Label(isQuestion ? "问题" : isMCP ? "插件请求" : "待审批操作",
-                    image: isQuestion ? "OpenAIChat" : "OpenAIInfoCircle")
-                    .font(.headline)
-                Spacer(minLength: 0)
-                if isQuestion {
-                    Button {
-                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) { folded.toggle() }
-                    } label: {
-                        if folded { Text("回答问题").font(.subheadline) }
-                        else { Image("OpenAIX").resizable().scaledToFit().frame(width: 14, height: 14).padding(8) }
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(folded ? "展开问题" : "收起问题")
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    if isQuestion { questions }
+                    else if isMCP { plugin }
+                    else { approval }
+                    status
                 }
+                .padding(20)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            if !folded {
-                if isQuestion { questions }
-                else if isMCP { plugin }
-                else { approval }
-            }
-            if sending || request.state != "pending" {
-                HStack {
-                    if sending { ProgressView().controlSize(.small) }
-                    Text(sending ? "正在提交…" : request.state == "submitted" ? "已提交，等待 Codex 确认" : "结果待确认")
-                    Spacer(minLength: 0)
-                    if !sending { Button("核对状态", action: refresh) }
+            .scrollDismissesKeyboard(.interactively)
+            .navigationTitle(request.sheetTitle)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("收起") { dismiss() }
                 }
-                .font(.footnote).foregroundStyle(.secondary)
-            } else if !canRespond {
-                Text("请在对应的电脑运行实例上处理。")
-                    .font(.footnote).foregroundStyle(.secondary)
             }
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 22))
+        .tint(accent)
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+
+    @ViewBuilder private var status: some View {
+        if sending || request.state != "pending" {
+            HStack {
+                if sending { ProgressView().controlSize(.small) }
+                Text(sending ? "正在提交…" : request.state == "submitted" ? "已提交，等待电脑确认" : "结果待确认")
+                Spacer(minLength: 0)
+                if !sending { Button("核对状态", action: refresh) }
+            }
+            .font(.footnote).foregroundStyle(.secondary)
+        } else if !canRespond {
+            Text("请在对应的电脑运行实例上处理。")
+                .font(.footnote).foregroundStyle(.secondary)
+        }
+    }
+
+    private func filePreview(_ file: ChatRequest.FileOperation) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Label {
+                Text(file.content == nil ? "允许 Claude 读取 \(file.name)？" : "允许 Claude 写入 \(file.name)？")
+                    .font(.headline)
+            } icon: {
+                Image(systemName: file.content == nil ? "doc.text" : "square.and.pencil").foregroundStyle(accent)
+            }
+            Text(verbatim: file.path)
+                .font(.system(.footnote, design: .monospaced))
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+                .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color(uiColor: .secondarySystemFill), in: RoundedRectangle(cornerRadius: 12))
+            if let content = file.content {
+                Text("待写入内容").font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+                ScrollView(.horizontal) {
+                    HStack(alignment: .top, spacing: 12) {
+                        let lines = content.components(separatedBy: "\n")
+                        Text((1...lines.count).map { String($0) }.joined(separator: "\n"))
+                            .foregroundStyle(.secondary)
+                        Text(verbatim: content.isEmpty ? "（空文件）" : content).textSelection(.enabled)
+                    }
+                    .font(.system(.footnote, design: .monospaced))
+                    .padding(12)
+                }
+                .background(Color.green.opacity(0.09))
+                .overlay(alignment: .leading) { Rectangle().fill(Color.green).frame(width: 3) }
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+            }
+        }
     }
 
     private var approval: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(request.reason.isEmpty ? (request.kind == "file" ? "Codex 请求修改文件" : "Codex 请求运行命令") : request.reason)
-            if !request.command.isEmpty {
-                ScrollView(.horizontal) {
-                    Text(request.command).font(.system(.footnote, design: .monospaced)).textSelection(.enabled)
+        VStack(alignment: .leading, spacing: 16) {
+            if let file = request.claudeFile {
+                filePreview(file)
+            } else {
+                Text(request.reason.isEmpty ? (request.kind == "file" ? "Codex 请求修改文件" : "Codex 请求运行命令") : request.reason)
+                if !request.command.isEmpty {
+                    Text(verbatim: request.command).font(.system(.footnote, design: .monospaced))
+                        .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(12).background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
                 }
-                .padding(10).background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
             }
             if request.kind == "file" {
                 if request.reviewIncomplete == true {
@@ -271,6 +339,24 @@ struct ChatRequestCard: View {
                     Button("查看差异", action: inspect).buttonStyle(.borderedProminent)
                 } else if request.kind == "command", request.decisions.contains("accept") {
                     Button("允许本次") { decide("accept") }.buttonStyle(.borderedProminent)
+                    if request.decisions.contains("allowDirectoryForSession"),
+                       let file = request.claudeFile, file.content != nil {
+                        let directory = (file.path.replacingOccurrences(of: "\\", with: "/") as NSString).deletingLastPathComponent
+                        Menu {
+                            Button("始终允许（本次会话）") { confirmDirectory = true }
+                        } label: {
+                            Image(systemName: "chevron.down").frame(width: 44, height: 44)
+                        }
+                        .accessibilityLabel("更多授权选项")
+                        .alert("允许 Claude 在本次会话中编辑整个目录？", isPresented: $confirmDirectory) {
+                            Button("取消", role: .cancel) {}
+                            Button("允许编辑此目录") {
+                                if !disabled { decide("allowDirectoryForSession") }
+                            }
+                        } message: {
+                            Text(verbatim: directory + "\n\nClaude 可以在此目录及其子目录中创建和修改文件，后续编辑可能不再询问。仅当前会话有效。")
+                        }
+                    }
                 }
             }.disabled(disabled)
         }

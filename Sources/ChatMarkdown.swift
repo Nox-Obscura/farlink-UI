@@ -5,9 +5,10 @@ struct ChatMarkdown: View {
     @Environment(\.farlinkAccent) private var accent
     let text: String
     let files: [ChatFileReference]
+    var streaming = false
     let openFile: (ChatFileReference) -> Void
 
-    private enum Block {
+    private enum Block: Sendable {
         case prose(String)
         case title(String, Int)
         case code(String, String)
@@ -27,6 +28,37 @@ struct ChatMarkdown: View {
     private static let parsed = NSCache<NSString, Parsed>()
     private static let inline = NSCache<NSString, Inline>()
 
+    // Prepare immutable Markdown values off the UI thread before opening a long disclosure.
+    @MainActor static func prepareDisclosure(_ texts: [String]) async {
+        for text in texts {
+            if Task.isCancelled { return }
+            guard !text.isEmpty, text.utf8.count <= 200_000,
+                  parsed.object(forKey: text as NSString) == nil else { continue }
+            let work = Task.detached(priority: .utility) { () -> ([Block], [String: AttributedString]) in
+                let parts = parse(text)
+                var spans: [String: AttributedString] = [:]
+                for part in parts {
+                    if Task.isCancelled { break }
+                    switch part {
+                    case .prose(let body), .title(let body, _):
+                        spans[body] = try? AttributedString(markdown: body,
+                            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
+                    default: break
+                    }
+                }
+                return (parts, spans)
+            }
+            let (parts, spans) = await withTaskCancellationHandler(operation: { await work.value }, onCancel: { work.cancel() })
+            if Task.isCancelled { return }
+            parsed.totalCostLimit = 2_000_000
+            inline.totalCostLimit = 2_000_000
+            parsed.setObject(Parsed(parts), forKey: text as NSString, cost: text.utf8.count)
+            for (key, value) in spans {
+                inline.setObject(Inline(value), forKey: key as NSString, cost: max(1, key.utf8.count))
+            }
+        }
+    }
+
     private var blocks: [Block] {
         let key = text as NSString
         if let saved = Self.parsed.object(forKey: key) { return saved.blocks }
@@ -38,13 +70,15 @@ struct ChatMarkdown: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
+            let parts = blocks
+            ForEach(Array(parts.enumerated()), id: \.offset) { index, block in
+                let live = streaming && index == parts.count - 1
                 switch block {
-                case .prose(let body): styled(body).font(.system(size: 20)).lineSpacing(6).textSelection(.enabled)
+                case .prose(let body): styled(body, live: live).font(.system(size: 20)).lineSpacing(6).textSelection(.enabled)
                 case .title(let title, let level):
-                    styled(title).font(level == 1 ? .title2 : .headline).fontWeight(.semibold)
+                    styled(title, live: live).font(level == 1 ? .title2 : .headline).fontWeight(.semibold)
                         .accessibilityAddTraits(.isHeader)
-                case .code(let language, let code): codeBlock(code, language: language)
+                case .code(let language, let code): codeBlock(code, language: language, live: live)
                 case .table(let rows): table(rows)
                 }
             }
@@ -61,7 +95,16 @@ struct ChatMarkdown: View {
         })
     }
 
-    private func styled(_ text: String) -> Text {
+    @ViewBuilder private func render(_ value: AttributedString, live: Bool) -> some View {
+        if live { ChatStreamText(value: value) }
+        else { Text(value) }
+    }
+
+    private func styled(_ text: String, live: Bool = false) -> some View {
+        render(attributed(text), live: live)
+    }
+
+    private func attributed(_ text: String) -> AttributedString {
         var source = text
         for file in files where text.contains(file.href) {
             let url = "farlink-chat-file://" + file.id
@@ -69,15 +112,15 @@ struct ChatMarkdown: View {
                 .replacingOccurrences(of: "](\(file.href))", with: "](\(url))")
         }
         let key = source as NSString
-        if let saved = Self.inline.object(forKey: key) { return Text(saved.value) }
+        if let saved = Self.inline.object(forKey: key) { return saved.value }
         let styled = (try? AttributedString(markdown: source,
             options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
         Self.inline.totalCostLimit = 2_000_000
         Self.inline.setObject(Inline(styled), forKey: key, cost: max(1, source.utf8.count))
-        return Text(styled)
+        return styled
     }
 
-    private func codeBlock(_ code: String, language: String) -> some View {
+    private func codeBlock(_ code: String, language: String, live: Bool) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text(language.isEmpty ? "代码" : language).foregroundStyle(.secondary)
@@ -91,7 +134,7 @@ struct ChatMarkdown: View {
             }
             .font(.footnote)
             ScrollView(.horizontal) {
-                Text(code).font(.system(.footnote, design: .monospaced)).textSelection(.enabled)
+                render(AttributedString(code), live: live).font(.system(.footnote, design: .monospaced)).textSelection(.enabled)
             }
         }
         .padding(.horizontal, 12)
@@ -118,7 +161,7 @@ struct ChatMarkdown: View {
         }
     }
 
-    private static func parse(_ text: String) -> [Block] {
+    nonisolated private static func parse(_ text: String) -> [Block] {
         let lines = text.components(separatedBy: .newlines)
         var blocks: [Block] = []
         var paragraph: [String] = []
@@ -166,7 +209,7 @@ struct ChatMarkdown: View {
         return blocks
     }
 
-    private static func cells(_ line: String) -> [String]? {
+    nonisolated private static func cells(_ line: String) -> [String]? {
         var line = line.trimmingCharacters(in: .whitespaces)
         guard line.contains("|") else { return nil }
         if line.first == "|" { line.removeFirst() }
@@ -174,5 +217,158 @@ struct ChatMarkdown: View {
         return line.replacingOccurrences(of: "\\|", with: "\u{001F}")
             .components(separatedBy: "|")
             .map { $0.replacingOccurrences(of: "\u{001F}", with: "|").trimmingCharacters(in: .whitespaces) }
+    }
+}
+
+// Keep the original Markdown and selection intact. Only recent appended
+// characters in the active block change opacity, never cached history.
+private struct ChatStreamFade {
+    struct Run {
+        let range: Range<Int>
+        let start: TimeInterval
+    }
+    static let duration: TimeInterval = 0.20
+    private(set) var runs: [Run] = []
+
+    mutating func update(from old: AttributedString, to new: AttributedString, now: TimeInterval) {
+        let before = old.characters.count
+        let after = new.characters.count
+        guard after > before, after - before <= 256, new.characters.starts(with: old.characters) else {
+            runs.removeAll()
+            return
+        }
+        runs.removeAll { now - $0.start >= Self.duration }
+        if runs.count >= 12 { runs.removeFirst() }
+        runs.append(Run(range: before..<after, start: now))
+    }
+}
+
+private struct ChatStreamText: View {
+    let value: AttributedString
+    @State private var presented: AttributedString
+    @State private var fade: ChatStreamFade
+
+    init(value: AttributedString) {
+        self.value = value
+        _presented = State(initialValue: value)
+        var initial = ChatStreamFade()
+        if value.characters.prefix(257).count <= 256 {
+            initial.update(from: AttributedString(), to: value, now: ProcessInfo.processInfo.systemUptime)
+        }
+        _fade = State(initialValue: initial)
+    }
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: fade.runs.isEmpty)) { _ in
+            Text(fadedValue(at: ProcessInfo.processInfo.systemUptime))
+        }
+        .onChange(of: value) { _, next in
+            fade.update(from: presented, to: next, now: ProcessInfo.processInfo.systemUptime)
+            presented = next
+        }
+        .task(id: fade.runs.last?.start) {
+            guard !fade.runs.isEmpty else { return }
+            do { try await Task.sleep(for: .milliseconds(220)) } catch { return }
+            if !Task.isCancelled && presented == value { fade = ChatStreamFade() }
+        }
+    }
+
+    private func fadedValue(at now: TimeInterval) -> AttributedString {
+        var output = presented
+        var end = output.endIndex
+        for run in fade.runs.reversed() {
+            let age = max(0, now - run.start) / ChatStreamFade.duration
+            if age >= 1 { break }
+            let start = output.characters.index(end, offsetBy: -run.range.count)
+            output[start..<end].foregroundColor = Color.primary.opacity(1 - 0.82 * (1 - age) * (1 - age))
+            end = start
+        }
+        return output
+    }
+}
+
+struct ChatStreamingMarkdown: View {
+    let text: String
+    let files: [ChatFileReference]
+    let openFile: (ChatFileReference) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var size: CGSize?
+
+    var body: some View {
+        ChatMarkdown(text: text, files: files, streaming: !reduceMotion, openFile: openFile)
+            .fixedSize(horizontal: false, vertical: true)
+            .onGeometryChange(for: CGSize.self, of: { $0.size }) { next in
+                let growth = next.height - (size?.height ?? 0)
+                let animate = !reduceMotion && size?.width == next.width && growth > 0 && growth <= 150
+                withAnimation(animate ? .easeOut(duration: 0.18) : nil) { size = next }
+            }
+            .frame(height: reduceMotion ? nil : size?.height, alignment: .top)
+            .clipped()
+    }
+}
+
+// Mount on demand. Keep the same full-size subtree through a reversal,
+// releasing it only when the closing animation actually finishes.
+struct ChatReveal<Content: View>: View {
+    let expanded: Bool
+    var previewHeight: CGFloat? = nil
+    @ViewBuilder let content: (Bool) -> Content
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var mounted = false
+    @State private var open = false
+    @State private var measured: CGFloat?
+    @State private var generation = 0
+
+    init(expanded: Bool, previewHeight: CGFloat? = nil, @ViewBuilder content: @escaping (Bool) -> Content) {
+        self.expanded = expanded
+        self.previewHeight = previewHeight
+        self.content = content
+        _mounted = State(initialValue: expanded)
+        _open = State(initialValue: expanded)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if mounted || previewHeight != nil {
+                content(mounted)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height in
+                        if mounted && expanded && !open {
+                            measured = height
+                            withAnimation(reduceMotion ? nil : .smooth(duration: 0.32)) { open = true }
+                        } else {
+                            measured = height
+                        }
+                    }
+                    .opacity(open || previewHeight != nil ? 1 : 0.3)
+                    .frame(height: open ? measured : (previewHeight == 0 ? nil : (previewHeight ?? 0)), alignment: .topLeading)
+                    .clipped()
+                    .allowsHitTesting(expanded || !mounted)
+                    .accessibilityHidden(!expanded && previewHeight == nil)
+            }
+        }
+        .onChange(of: expanded) { _, next in
+            generation += 1
+            let token = generation
+            if reduceMotion {
+                mounted = next
+                open = next
+                return
+            }
+            if next {
+                if mounted {
+                    withAnimation(.smooth(duration: 0.32)) { open = true }
+                } else {
+                    mounted = true
+                }
+                return
+            }
+            guard open else { mounted = false; return }
+            withAnimation(.smooth(duration: 0.27), completionCriteria: .removed) {
+                open = false
+            } completion: {
+                if !next && token == generation { mounted = false }
+            }
+        }
     }
 }

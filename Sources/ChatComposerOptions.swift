@@ -91,6 +91,7 @@ struct ChatModelConfiguration: View {
     @Binding var model: String
     @Binding var effort: String
     @Binding var speed: String
+    var showSpeed = true
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -112,17 +113,19 @@ struct ChatModelConfiguration: View {
                     .layoutPriority(1)
                 }
                 .frame(minHeight: 56)
-                Divider()
-                HStack {
-                    Text("速度")
-                    Spacer()
-                    Picker("速度", selection: $speed) {
-                        Text("跟随会话").tag("")
-                        Text("标准").tag("default")
-                        ForEach((activeModel?.speeds ?? []).filter { $0.id != "default" }) { Text($0.name).tag($0.id) }
-                    }.labelsHidden()
+                if showSpeed {
+                    Divider()
+                    HStack {
+                        Text("速度")
+                        Spacer()
+                        Picker("速度", selection: $speed) {
+                            Text("跟随会话").tag("")
+                            Text("标准").tag("default")
+                            ForEach((activeModel?.speeds ?? []).filter { $0.id != "default" }) { Text($0.name).tag($0.id) }
+                        }.labelsHidden()
+                    }
+                    .frame(minHeight: 56)
                 }
-                .frame(minHeight: 56)
             }
             .pickerStyle(.menu)
             .font(.system(size: 19))
@@ -142,7 +145,7 @@ struct ChatModelConfiguration: View {
         .padding(.top, 21)
         .padding(.bottom, 14)
         .onChange(of: model) { _, _ in effort = ""; speed = "" }
-        .presentationDetents([.height(278), .medium])
+        .presentationDetents([.height(showSpeed ? 278 : 222), .medium])
         .presentationDragIndicator(.visible)
     }
 }
