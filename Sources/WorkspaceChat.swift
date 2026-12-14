@@ -322,12 +322,12 @@ private struct ChatTurn: Identifiable {
     private static let activities: [(kind: String, title: String, icon: String)] = [
         ("read", "已读取文件", "OpenAIFile"),
         ("commandExecution", "运行了命令", "OpenAITerminal"),
-        ("imageView", "查看了图片", "OpenAIImageSquare"),
+        ("imageView", "查看了图片", "OpenAIImages"),
         ("webSearch", "搜索了网页", "OpenAISearch"),
-        ("mcpToolCall", "调用 MCP 工具", "OpenAICode"),
-        ("dynamicToolCall", "调用工具", "OpenAICode"),
-        ("imageGeneration", "生成图像", "OpenAIImageSquare"),
-        ("plan", "更新计划", "OpenAICode")
+        ("mcpToolCall", "调用 MCP 工具", "OpenAIConnectorsConnectedApps"),
+        ("dynamicToolCall", "调用工具", "OpenAITools"),
+        ("imageGeneration", "生成图像", "OpenAIImages"),
+        ("plan", "更新计划", "OpenAIAutoSuggestedEdits")
     ]
 
     static func activityKind(_ row: ChatTimelineRow) -> String {
@@ -2139,14 +2139,14 @@ struct WorkspaceChat: View {
         }
         let active = ["active", "active-draft", "live", "scroll-replay"].contains(name)
         func row(_ id: String, kind: String, text: String? = nil, title: String? = nil,
-                 phase: String? = nil, images: [ChatImageReference] = [], turnID: String = "fixture-turn") -> ChatTimelineRow {
+                 phase: String? = nil, images: [ChatImageReference] = [], turnID: String = "fixture-turn", event: String? = nil) -> ChatTimelineRow {
             ChatTimelineRow(id: id, kind: kind, text: text, title: title, status: nil,
                 command: kind == "activity" ? "swift --version" : nil,
                 output: kind == "activity" ? "Swift 6" : nil, files: id == "change" ? ["WorkspaceChat.swift"] : nil, detail: nil, images: images,
                 turnId: turnID, turnStatus: active && (name != "scroll-replay" || turnID == "replay-stream-turn") ? "inProgress" : "completed",
                 turnDurationMs: 4200, phase: phase,
                 turnStartedAt: Int(Date().timeIntervalSince1970 * 1000) - 4200,
-                activityType: kind == "activity" ? ((id == "cmd" || id == "replay-tool") ? "commandExecution" : id == "change" ? "fileChange" : id == "compact" ? "contextCompaction" : "imageView") : nil,
+                activityType: event ?? (kind == "activity" ? ((id == "cmd" || id == "replay-tool") ? "commandExecution" : id == "change" ? "fileChange" : "imageView") : nil),
                 durationMs: nil, exitCode: nil, readNames: nil,
                 changes: id == "change" ? [.init(path: "Sources/WorkspaceChat.swift", kind: "update", movePath: nil,
                     diff: "@@ -1,2 +1,2 @@\n-旧的聊天标题\n+更新后的聊天标题\n 其余正文",
@@ -2220,7 +2220,8 @@ struct WorkspaceChat: View {
         }
         if name == "activity-collapsed" || name == "activity-expanded" {
             timeline = [row("divider-user", kind: "user", text: "请核对分隔线。"),
-                        row("cmd", kind: "activity"), row("compact", kind: "activity"),
+                        row("cmd", kind: "activity"), row("compact", kind: "activity", event: "contextCompaction"),
+                        row("retry", kind: "activity", title: "重新连接 1/5", event: "reconnecting"),
                         row("divider-comment", kind: "assistant", text: "先检查整个思考区的上下间距。", phase: "commentary"),
                         row("divider-reply", kind: "assistant", text: "展开或收起时，分隔线与相邻文字保持相同间距。", phase: "final_answer")]
         }
@@ -2592,7 +2593,7 @@ struct WorkspaceChat: View {
                         replyText(preview, streaming: true)
                     }
                     if liveAvailable, let retry = liveRetry, activeTurnId == nil || retry.turnId == activeTurnId {
-                        chatActivityLabel(retry.text, icon: "OpenAIArrowRotateCw")
+                        chatActivityLabel(retry.text, icon: "LucideWifi")
                     }
                     ForEach(queueEntries) { entry in queueEntry(entry) }
                     if let requestReceiptLabel, !pendingChatRequest.isEmpty,
@@ -3204,9 +3205,9 @@ struct WorkspaceChat: View {
                             if let event = batch.rows.first, ChatTurn.standalone(event) {
                                 if event.activityType == "contextCompaction" {
                                     let busy = active && ["running", "inProgress"].contains(event.status ?? "")
-                                    chatActivityLabel(busy ? "正在压缩上下文" : event.status == "failed" ? "上下文压缩失败" : "上下文已自动压缩", icon: "ChatCompaction")
+                                    chatActivityLabel(busy ? "正在压缩上下文" : event.status == "failed" ? "上下文压缩失败" : "上下文已自动压缩", icon: "OpenAISelectText")
                                 } else {
-                                    chatActivityLabel(event.title ?? "重新连接", icon: "OpenAIArrowRotateCw")
+                                    chatActivityLabel(event.title ?? "重新连接", icon: "LucideWifi")
                                 }
                             } else if batch.rows.first?.kind == "activity" {
                                 let heading = batch.activityHeading
@@ -3350,7 +3351,7 @@ struct WorkspaceChat: View {
             ChatDisclosure(title: "\(prefix) \(command.split(separator: "\n").first ?? "")\(suffix)",
                            icon: ChatTurn.activityIcon(row), initiallyExpanded: captureExpanded) { activityDetails(row) }
         } else if !row.images.isEmpty {
-            chatActivityLabel(row.title ?? "查看图片", icon: "OpenAIImageSquare")
+            chatActivityLabel(row.title ?? "查看图片", icon: ChatTurn.activityIcon(row))
             imageButtons(row.images, batchID: row.id)
         } else if let detail = row.detail, !detail.isEmpty {
             ChatDisclosure(title: row.title ?? "执行记录", icon: ChatTurn.activityIcon(row), initiallyExpanded: false) {
