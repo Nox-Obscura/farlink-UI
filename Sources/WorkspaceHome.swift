@@ -313,7 +313,7 @@ private struct WorkspaceSharedReviewPresenter: ViewModifier {
     var agents: [String: [String]] = [:]
     var device: WorkspaceDevice? { devices.first { $0.id == selected.map(WorkspaceDevice.computer) } }
 
-    func refresh(_ flow: AuthFlow, selecting id: String? = nil, syncChat: String? = nil, foreground: Bool = false) async {
+    func refresh(_ flow: AuthFlow, selecting id: String? = nil, syncChat: String? = nil, foreground: Bool = false, paired: Bool = false, rediscoverAgents: Bool = false) async {
         if let id {
             selected = id
             applyCatalog([.init(id: "sample", title: id.hasSuffix("~antigravity") ? "模型接入测试" : id.hasSuffix("~claude") ? "设计说明" : "演示工作", draft: false,
